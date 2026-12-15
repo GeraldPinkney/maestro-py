@@ -6,4 +6,4 @@ on, the linked issues and current source are authoritative.
 
 | Date | Review | Issues Raised |
 | :--- | :--- | :--- |
-| — | _(none yet)_ | — |
+| 2026-12-15 | [Repo & Live Maestro Audit (`76a0f54`)](2026-12-15-live-maestro-audit.md) | `#19`, `#20`, `#21`, `#11` (updated) |
