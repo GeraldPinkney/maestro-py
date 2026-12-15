@@ -13,3 +13,4 @@ and coding agents understand *why* a constraint exists before changing it.
 | ID | Title | Status | Date |
 | :--- | :--- | :--- | :--- |
 | `0000` | [ADR Template](0000-template.md) | Template | — |
+| `0001` | [Library Architecture and Public API Design](0001-library-architecture-and-api-design.md) | Accepted | 2026-12-15 |
