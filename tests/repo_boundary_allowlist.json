@@ -15,10 +15,20 @@
     "owner": "core",
     "reason": "Package metadata and public exports"
   },
+  "src/maestro/auth.py": {
+    "role": "package",
+    "owner": "core",
+    "reason": "BasicAuth and OAuth2ClientCredentialsAuth strategies with secret redaction"
+  },
   "src/maestro/cli.py": {
     "role": "cli_entry",
     "owner": "core",
     "reason": "CLI entry point wired via [project.scripts]"
+  },
+  "src/maestro/client.py": {
+    "role": "package",
+    "owner": "core",
+    "reason": "MaestroConfig and context-managed sync-first httpx MaestroClient"
   },
   "src/maestro/exceptions.py": {
     "role": "package",
@@ -45,6 +55,16 @@
     "owner": "platform",
     "reason": "Antigravity hooks.json schema and PreToolUse safety guard tests"
   },
+  "tests/test_auth.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Unit tests for BasicAuth and OAuth2ClientCredentialsAuth"
+  },
+  "tests/test_client.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Unit tests for MaestroConfig and MaestroClient via httpx.MockTransport"
+  },
   "tests/test_exceptions.py": {
     "role": "test",
     "owner": "core",
@@ -54,6 +74,11 @@
     "role": "test",
     "owner": "core",
     "reason": "Single-source SHA-256 golden fixture integrity gate and unit tests"
+  },
+  "tests/test_integration_client.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Opt-in live integration tests against a local Maestro instance"
   },
   "tests/test_models.py": {
     "role": "test",

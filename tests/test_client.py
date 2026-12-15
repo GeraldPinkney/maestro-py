@@ -1,0 +1,210 @@
+"""Unit tests for MaestroConfig and MaestroClient."""
+
+from __future__ import annotations
+
+import logging
+
+import httpx
+import pytest
+
+from maestro.auth import BasicAuth, OAuth2ClientCredentialsAuth
+from maestro.client import MaestroClient, MaestroConfig
+from maestro.exceptions import MaestroAuthError, MaestroConfigError, MaestroHTTPError
+from maestro.models import ENTERPRISE_DATA_SCENARIO, ScenarioRef
+
+
+def _basic_config(base_url: str = "https://maestro.example.com/rapidresponse/") -> MaestroConfig:
+    return MaestroConfig(
+        base_url=base_url,
+        auth=BasicAuth("ws_user", "very-secret-pw"),
+    )
+
+
+def test_config_normalizes_url_and_validates_fields() -> None:
+    cfg = _basic_config("https://maestro.example.com/rapidresponse///")
+    assert cfg.base_url == "https://maestro.example.com/rapidresponse"
+    assert cfg.default_scenario == ENTERPRISE_DATA_SCENARIO
+    assert "very-secret-pw" not in repr(cfg)
+
+    with pytest.raises(MaestroConfigError):
+        MaestroConfig(base_url="ftp://invalid", auth=BasicAuth("u", "p"))
+    with pytest.raises(MaestroConfigError):
+        MaestroConfig(base_url="https://example.com", auth=BasicAuth("u", "p"), max_connections=0)
+    with pytest.raises(MaestroConfigError):
+        MaestroConfig(base_url="https://example.com", auth=BasicAuth("u", "p"), connect_timeout=0)
+    with pytest.raises(MaestroConfigError):
+        MaestroConfig(base_url="https://example.com", auth=BasicAuth("u", "p"), read_timeout=-1)
+
+
+def test_config_from_env_basic_and_oauth2() -> None:
+    basic = MaestroConfig.from_env(
+        {
+            "MAESTRO_URL": "http://localhost/rapidresponse/",
+            "MAESTRO_AUTH_TYPE": "basic",
+            "MAESTRO_USERNAME": "gpinkney_ws",
+            "MAESTRO_PASSWORD": "secret-password",
+            "MAESTRO_VERIFY_SSL": "false",
+            "MAESTRO_MAX_CONNECTIONS": "4",
+            "MAESTRO_WORKSHEETS_SCRIPT": "GP.GetWorkbook.Worksheets",
+            "MAESTRO_VARIABLES_SCRIPT": "GP.GetWorkbook.Variables",
+        }
+    )
+    assert basic.base_url == "http://localhost/rapidresponse"
+    assert isinstance(basic.auth, BasicAuth)
+    assert basic.verify_ssl is False
+    assert basic.max_connections == 4
+    assert basic.worksheets_script == "GP.GetWorkbook.Worksheets"
+    assert basic.variables_script == "GP.GetWorkbook.Variables"
+
+    oauth = MaestroConfig.from_env(
+        {
+            "MAESTRO_URL": "https://maestro.example.com",
+            "MAESTRO_AUTH_TYPE": "oauth2",
+            "MAESTRO_CLIENT_ID": "cid",
+            "MAESTRO_CLIENT_SECRET": "csecret",
+        }
+    )
+    assert isinstance(oauth.auth, OAuth2ClientCredentialsAuth)
+    assert oauth.verify_ssl is True
+
+    with pytest.raises(MaestroConfigError):
+        MaestroConfig.from_env({})
+    with pytest.raises(MaestroConfigError):
+        MaestroConfig.from_env({"MAESTRO_URL": "http://localhost", "MAESTRO_AUTH_TYPE": "kerberos"})
+
+
+def test_client_endpoint_urls_and_context_manager() -> None:
+    transport = httpx.MockTransport(lambda _req: httpx.Response(200, json={"ok": True}))
+    with MaestroClient(_basic_config(), transport=transport) as client:
+        base = "https://maestro.example.com/rapidresponse"
+        assert client.base_url == base
+        assert client.oauth2_url == f"{base}/oauth2/token"
+        assert client.bulk_export_url == f"{base}/integration/V1/bulk/export"
+        assert client.bulk_upload_url == f"{base}/integration/V1/bulk/upload"
+        assert client.bulk_remove_url == f"{base}/integration/V1/bulk/remove"
+        assert client.workbook_url == f"{base}/integration/V1/data/workbook"
+        assert client.workbook_import_url == f"{base}/integration/V1/data/workbook/import"
+        assert client.worksheet_url == f"{base}/integration/V1/data/worksheet"
+        assert client.script_url == f"{base}/integration/V1/script"
+        assert client.default_scenario == ScenarioRef("Enterprise Data", "Public")
+        assert client.is_closed is False
+        assert "very-secret-pw" not in repr(client)
+
+        data = client.get_json(client.worksheet_url, params={"worksheetName": "A & B"})
+        assert data == {"ok": True}
+
+    assert client.is_closed is True
+    with pytest.raises(MaestroConfigError):
+        client.get_json(client.worksheet_url)
+
+
+def test_client_sends_auth_and_json_and_never_logs_secrets(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"Status": "Success"})
+
+    with (
+        caplog.at_level(logging.DEBUG),
+        MaestroClient(_basic_config(), transport=httpx.MockTransport(handler)) as client,
+    ):
+        result = client.post_json(client.bulk_export_url, json_body={"Table": {"Name": "Part"}})
+
+    assert result == {"Status": "Success"}
+    assert len(seen) == 1
+    assert seen[0].headers["Authorization"].startswith("Basic ")
+    assert seen[0].headers["Content-Type"] == "application/json"
+    for record in caplog.records:
+        assert "very-secret-pw" not in record.getMessage()
+        assert "Authorization" not in record.getMessage()
+
+
+def test_client_retries_once_on_401_for_oauth2_and_fails_on_second_401() -> None:
+    token_calls = 0
+    api_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal token_calls, api_calls
+        if str(request.url).endswith("/oauth2/token"):
+            token_calls += 1
+            return httpx.Response(
+                200,
+                json={"access_token": f"token-{token_calls}", "expires_in": 300},
+            )
+        api_calls += 1
+        if api_calls == 1:
+            assert request.headers["Authorization"] == "Bearer token-1"
+            return httpx.Response(401, text="expired")
+        assert request.headers["Authorization"] == "Bearer token-2"
+        return httpx.Response(200, json={"Value": "ok"})
+
+    cfg = MaestroConfig(
+        base_url="https://maestro.example.com",
+        auth=OAuth2ClientCredentialsAuth(
+            client_id="cid",
+            client_secret="csec",
+            token_url="https://maestro.example.com/oauth2/token",
+        ),
+    )
+
+    with MaestroClient(cfg, transport=httpx.MockTransport(handler)) as client:
+        assert client.post_json(client.script_url + "/Public/Test", json_body={}) == {"Value": "ok"}
+    assert token_calls == 2
+    assert api_calls == 2
+
+
+def test_client_does_not_retry_basic_401_and_maps_http_errors() -> None:
+    calls = 0
+
+    def make_transport(status: int, body: str = "err") -> httpx.MockTransport:
+        def _handler(_req: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(status, text=body)
+
+        return httpx.MockTransport(_handler)
+
+    with (
+        MaestroClient(_basic_config(), transport=make_transport(401, "bad auth")) as client,
+        pytest.raises(MaestroAuthError) as auth_exc,
+    ):
+        client.get_json(client.worksheet_url)
+    assert calls == 1
+    assert "very-secret-pw" not in str(auth_exc.value)
+
+    with (
+        MaestroClient(_basic_config(), transport=make_transport(403, "forbidden")) as client,
+        pytest.raises(MaestroAuthError),
+    ):
+        client.get_json(client.worksheet_url)
+
+    for status in (400, 404, 405, 415, 503):
+        with (
+            MaestroClient(_basic_config(), transport=make_transport(status, "detail")) as client,
+            pytest.raises(MaestroHTTPError) as http_exc,
+        ):
+            client.get_json(client.worksheet_url)
+        assert http_exc.value.status_code == status
+        assert "very-secret-pw" not in str(http_exc.value)
+
+
+def test_client_wraps_timeout_and_invalid_json() -> None:
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    with (
+        MaestroClient(_basic_config(), transport=httpx.MockTransport(timeout_handler)) as client,
+        pytest.raises(MaestroHTTPError) as exc_info,
+    ):
+        client.get_json(client.worksheet_url)
+    assert exc_info.value.status_code is None
+
+    bad_json = httpx.MockTransport(lambda _req: httpx.Response(200, text="<html>oops</html>"))
+    with (
+        MaestroClient(_basic_config(), transport=bad_json) as client,
+        pytest.raises(MaestroHTTPError),
+    ):
+        client.get_json(client.worksheet_url)

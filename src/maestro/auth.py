@@ -1,0 +1,186 @@
+"""Authentication strategies for Kinaxis Maestro REST Web Services.
+
+Supports HTTP Basic authentication and OAuth2 client-credentials flow with
+thread-safe token caching, clock-injected expiry checks, and strict secret
+redaction in ``__repr__`` and error messages.
+"""
+
+from __future__ import annotations
+
+import base64
+import threading
+import time
+from collections.abc import Callable
+from typing import Protocol
+
+import httpx
+
+from maestro.exceptions import MaestroAuthError, MaestroConfigError
+
+
+class AuthStrategy(Protocol):
+    """Protocol implemented by all Maestro authentication strategies."""
+
+    @property
+    def supports_refresh(self) -> bool:
+        """Return True if a 401 response should trigger one invalidate + retry cycle."""
+        ...
+
+    def get_auth_header(self, client: httpx.Client) -> str:
+        """Return the ``Authorization`` header value for an outgoing request."""
+        ...
+
+    def invalidate(self) -> None:
+        """Invalidate any cached credential/token state."""
+        ...
+
+
+def _encode_basic(identifier: str, secret: str) -> str:
+    raw = f"{identifier}:{secret}".encode()
+    return "Basic " + base64.b64encode(raw).decode("ascii")
+
+
+class BasicAuth:
+    """HTTP Basic authentication strategy with redacted repr."""
+
+    def __init__(self, username: str, password: str) -> None:
+        if not isinstance(username, str) or not username.strip():
+            raise MaestroConfigError("BasicAuth username must be a non-empty string")
+        if not isinstance(password, str) or not password.strip():
+            raise MaestroConfigError("BasicAuth password must be a non-empty string")
+        self._username = username
+        self._header = _encode_basic(username, password)
+
+    @property
+    def supports_refresh(self) -> bool:
+        return False
+
+    @property
+    def username(self) -> str:
+        return self._username
+
+    def get_auth_header(self, client: httpx.Client) -> str:
+        del client
+        return self._header
+
+    def invalidate(self) -> None:
+        """No-op for static Basic credentials."""
+
+    def __repr__(self) -> str:
+        return f"BasicAuth(username={self._username!r}, password='***')"
+
+
+class OAuth2ClientCredentialsAuth:
+    """OAuth2 ``client_credentials`` strategy with thread-safe token caching."""
+
+    def __init__(
+        self,
+        client_id: str,
+        client_secret: str,
+        token_url: str,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        refresh_margin_seconds: float = 30.0,
+        default_ttl_seconds: float = 300.0,
+    ) -> None:
+        if not isinstance(client_id, str) or not client_id.strip():
+            raise MaestroConfigError("OAuth2 client_id must be a non-empty string")
+        if not isinstance(client_secret, str) or not client_secret.strip():
+            raise MaestroConfigError("OAuth2 client_secret must be a non-empty string")
+        if not isinstance(token_url, str) or not token_url.strip():
+            raise MaestroConfigError("OAuth2 token_url must be a non-empty string")
+        if refresh_margin_seconds < 0:
+            raise MaestroConfigError("refresh_margin_seconds must be >= 0")
+        if default_ttl_seconds <= 0:
+            raise MaestroConfigError("default_ttl_seconds must be > 0")
+
+        self._client_id = client_id
+        self._basic_header = _encode_basic(client_id, client_secret)
+        self._token_url = token_url
+        self._clock = clock
+        self._refresh_margin = refresh_margin_seconds
+        self._default_ttl = default_ttl_seconds
+
+        self._lock = threading.Lock()
+        self._cached_token: str | None = None
+        self._expires_at: float = 0.0
+
+    @property
+    def supports_refresh(self) -> bool:
+        return True
+
+    @property
+    def client_id(self) -> str:
+        return self._client_id
+
+    @property
+    def token_url(self) -> str:
+        return self._token_url
+
+    def invalidate(self) -> None:
+        """Clear any cached access token so the next request acquires a fresh one."""
+        with self._lock:
+            self._cached_token = None
+            self._expires_at = 0.0
+
+    def get_auth_header(self, client: httpx.Client) -> str:
+        """Return a cached or freshly fetched ``Bearer <token>`` header."""
+        with self._lock:
+            now = self._clock()
+            if self._cached_token is not None and now < self._expires_at:
+                return f"Bearer {self._cached_token}"
+
+            token, ttl = self._fetch_token(client)
+            self._cached_token = token
+            effective_ttl = max(0.0, ttl - self._refresh_margin)
+            self._expires_at = now + effective_ttl
+            return f"Bearer {token}"
+
+    def _fetch_token(self, client: httpx.Client) -> tuple[str, float]:
+        headers = {
+            "Authorization": self._basic_header,
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
+        try:
+            response = client.post(
+                self._token_url,
+                headers=headers,
+                content="grant_type=client_credentials",
+            )
+        except httpx.HTTPError as exc:
+            raise MaestroAuthError(
+                f"OAuth2 token request to {self._token_url} failed: {type(exc).__name__}"
+            ) from exc
+
+        if response.status_code != 200:
+            raise MaestroAuthError(
+                f"OAuth2 token request to {self._token_url} failed with HTTP {response.status_code}"
+            )
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise MaestroAuthError(
+                f"OAuth2 token endpoint {self._token_url} returned non-JSON response"
+            ) from exc
+
+        if not isinstance(payload, dict):
+            raise MaestroAuthError("OAuth2 token endpoint returned unexpected JSON payload")
+
+        token = payload.get("access_token")
+        if not isinstance(token, str) or not token.strip():
+            raise MaestroAuthError("OAuth2 token response missing non-empty 'access_token'")
+
+        raw_ttl = payload.get("expires_in")
+        if isinstance(raw_ttl, (int, float)) and not isinstance(raw_ttl, bool) and raw_ttl > 0:
+            ttl = float(raw_ttl)
+        else:
+            ttl = self._default_ttl
+
+        return token, ttl
+
+    def __repr__(self) -> str:
+        return (
+            f"OAuth2ClientCredentialsAuth(client_id={self._client_id!r}, "
+            f"token_url={self._token_url!r}, client_secret='***')"
+        )
