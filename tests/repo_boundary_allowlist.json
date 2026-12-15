@@ -20,10 +20,20 @@
     "owner": "core",
     "reason": "CLI entry point wired via [project.scripts]"
   },
+  "src/maestro/exceptions.py": {
+    "role": "package",
+    "owner": "core",
+    "reason": "Typed MaestroError exception hierarchy with secret-safe diagnostics"
+  },
   "src/maestro/logging_utils.py": {
     "role": "package",
     "owner": "core",
     "reason": "Structured UTC JSONL event logging helpers"
+  },
+  "src/maestro/models.py": {
+    "role": "package",
+    "owner": "core",
+    "reason": "Immutable core domain models and Maestro REST API payload helpers"
   },
   "tests/conftest.py": {
     "role": "test",
@@ -35,10 +45,20 @@
     "owner": "platform",
     "reason": "Antigravity hooks.json schema and PreToolUse safety guard tests"
   },
+  "tests/test_exceptions.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Unit tests for maestro exception hierarchy and redaction"
+  },
   "tests/test_fixture_integrity.py": {
     "role": "test",
     "owner": "core",
     "reason": "Single-source SHA-256 golden fixture integrity gate and unit tests"
+  },
+  "tests/test_models.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Unit tests for core maestro domain models and payload serializers"
   },
   "tests/test_repo_boundary.py": {
     "role": "test",

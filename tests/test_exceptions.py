@@ -1,0 +1,148 @@
+"""Unit tests for the maestro exception hierarchy."""
+
+from __future__ import annotations
+
+import logging
+
+import pytest
+
+from maestro.exceptions import (
+    MaestroAuthError,
+    MaestroConfigError,
+    MaestroDataError,
+    MaestroError,
+    MaestroHTTPError,
+    MaestroModelError,
+    MaestroScriptError,
+)
+
+
+def test_exception_hierarchy() -> None:
+    for exc_cls in (
+        MaestroConfigError,
+        MaestroAuthError,
+        MaestroHTTPError,
+        MaestroScriptError,
+        MaestroDataError,
+        MaestroModelError,
+    ):
+        assert issubclass(exc_cls, MaestroError)
+        assert issubclass(exc_cls, Exception)
+
+
+def test_simple_exceptions_preserve_message_and_do_not_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.DEBUG):
+        cfg_err = MaestroConfigError("missing url")
+        auth_err = MaestroAuthError("invalid credentials")
+        data_err = MaestroDataError("bad row length", details={"expected": 3, "actual": 2})
+        model_err = MaestroModelError("missing field", table="Mfg::Part", field="Foo")
+
+    assert str(cfg_err) == "missing url"
+    assert str(auth_err) == "invalid credentials"
+    assert str(data_err) == "bad row length"
+    assert data_err.details == {"expected": 3, "actual": 2}
+    assert str(model_err) == "missing field"
+    assert model_err.table == "Mfg::Part"
+    assert model_err.field == "Foo"
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_fragment"),
+    [
+        (400, "request body"),
+        (401, "Invalid credentials"),
+        (403, "permission"),
+        (404, "not exist"),
+        (405, "HTTP method"),
+        (415, "media type"),
+        (503, "unavailable"),
+        (500, "HTTP 500"),
+    ],
+)
+def test_http_error_includes_status_hint_and_metadata(
+    status_code: int,
+    expected_fragment: str,
+) -> None:
+    err = MaestroHTTPError(
+        "bulk export failed",
+        status_code=status_code,
+        method="POST",
+        url="https://maestro.example.com/integration/V1/bulk/export",
+        response_excerpt="server detail",
+    )
+
+    text = str(err)
+    assert "bulk export failed" in text
+    assert str(status_code) in text
+    assert expected_fragment.lower() in text.lower()
+    assert err.status_code == status_code
+    assert err.method == "POST"
+    assert err.url == "https://maestro.example.com/integration/V1/bulk/export"
+    assert err.response_excerpt == "server detail"
+
+
+def test_http_error_truncates_large_response_excerpt_and_strips_query_secrets() -> None:
+    huge_body = "x" * 1000
+    err = MaestroHTTPError(
+        "request failed",
+        status_code=502,
+        method="GET",
+        url="https://maestro.example.com/oauth2/token?access_token=super-secret&page=1",
+        response_excerpt=huge_body,
+    )
+
+    assert err.response_excerpt is not None
+    assert len(err.response_excerpt) <= 503
+    assert err.response_excerpt.endswith("...")
+    assert "super-secret" not in str(err)
+    assert "super-secret" not in (err.url or "")
+
+
+def test_http_error_without_status_code() -> None:
+    err = MaestroHTTPError("connection timed out", method="GET", url="https://maestro.example.com")
+    assert err.status_code is None
+    assert "connection timed out" in str(err)
+
+
+def test_script_error_preserves_structured_fields_and_location(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.DEBUG):
+        err = MaestroScriptError(
+            code="JavascriptException",
+            message="Shared Scenario already exists",
+            script_name="Ignite_Create_Scenario",
+            script_scope="Public",
+            console="Error: Shared Scenario already exists",
+            line=14,
+            character=8,
+        )
+
+    assert err.code == "JavascriptException"
+    assert err.message == "Shared Scenario already exists"
+    assert err.script_name == "Ignite_Create_Scenario"
+    assert err.script_scope == "Public"
+    assert err.console == "Error: Shared Scenario already exists"
+    assert err.line == 14
+    assert err.character == 8
+    assert err.error_location == "line 14, character 8"
+    assert "Ignite_Create_Scenario" in str(err)
+    assert "JavascriptException" in str(err)
+    assert "Shared Scenario already exists" in str(err)
+    assert "line 14, character 8" in str(err)
+    assert caplog.records == []
+
+
+def test_script_error_handles_missing_location() -> None:
+    err = MaestroScriptError(
+        code="RuntimeError",
+        message="boom",
+        script_name="MyScript",
+        script_scope="Private",
+    )
+    assert err.error_location is None
+    assert err.console == ""
+    assert "MyScript" in str(err)
