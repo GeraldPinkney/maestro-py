@@ -13,7 +13,12 @@ from urllib.parse import urlsplit
 import httpx
 
 from maestro.auth import AuthStrategy, BasicAuth, OAuth2ClientCredentialsAuth
-from maestro.exceptions import MaestroAuthError, MaestroConfigError, MaestroHTTPError
+from maestro.exceptions import (
+    MaestroAuthError,
+    MaestroConfigError,
+    MaestroHTTPError,
+    redact_url,
+)
 from maestro.logging_utils import format_event
 from maestro.models import ENTERPRISE_DATA_SCENARIO, ScenarioRef
 
@@ -280,6 +285,7 @@ class MaestroClient:
         if json_body is not None:
             headers["Content-Type"] = "application/json"
 
+        safe_url = redact_url(url) or url
         started = time.monotonic()
         try:
             response = self._http.request(
@@ -297,7 +303,7 @@ class MaestroClient:
                     "http_transport_error",
                     level="ERROR",
                     method=method,
-                    url=url,
+                    url=safe_url,
                     error_type=type(exc).__name__,
                     duration_ms=elapsed_ms,
                 ),
@@ -305,7 +311,7 @@ class MaestroClient:
             raise MaestroHTTPError(
                 f"HTTP transport error ({type(exc).__name__})",
                 method=method,
-                url=url,
+                url=safe_url,
             ) from exc
 
         elapsed_ms = round((time.monotonic() - started) * 1000.0, 2)
@@ -315,7 +321,7 @@ class MaestroClient:
                 "http_response",
                 level="DEBUG",
                 method=method,
-                url=url,
+                url=safe_url,
                 status_code=response.status_code,
                 duration_ms=elapsed_ms,
             ),
@@ -334,7 +340,9 @@ class MaestroClient:
         if response.status_code in {401, 403}:
             raise MaestroAuthError(
                 f"Authentication/authorization failed with HTTP {response.status_code} "
-                f"for {method} {url}"
+                f"for {method} {safe_url}",
+                status_code=response.status_code,
+                response_excerpt=response.text,
             )
 
         if response.status_code < 200 or response.status_code >= 300:

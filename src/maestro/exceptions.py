@@ -7,11 +7,13 @@ credentials/authorization headers.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 _MAX_EXCERPT_LEN = 500
+_MAX_DETAIL_LEN = 240
 
 _SENSITIVE_QUERY_TOKENS = (
     "token",
@@ -34,7 +36,8 @@ _HTTP_STATUS_HINTS: dict[int, str] = {
 }
 
 
-def _redact_url(url: str | None) -> str | None:
+def redact_url(url: str | None) -> str | None:
+    """Return ``url`` with sensitive query-parameter values replaced by ``REDACTED``."""
     if url is None:
         return None
     parts = urlsplit(url)
@@ -62,6 +65,44 @@ def _truncate_excerpt(excerpt: str | None) -> str | None:
     return f"{excerpt[:_MAX_EXCERPT_LEN]}..."
 
 
+def _summarize_response_detail(excerpt: str | None) -> str | None:
+    """Extract a concise, single-line diagnostic snippet from a Maestro error response."""
+    if not excerpt or not excerpt.strip():
+        return None
+    stripped = excerpt.strip()
+    try:
+        parsed = json.loads(stripped)
+    except ValueError:
+        compact = " ".join(stripped.split())
+        if len(compact) > _MAX_DETAIL_LEN:
+            return f"{compact[:_MAX_DETAIL_LEN]}..."
+        return compact
+
+    if isinstance(parsed, Mapping):
+        pieces: list[str] = []
+        raw_msg = parsed.get("Message")
+        if isinstance(raw_msg, str) and raw_msg.strip():
+            pieces.append(raw_msg.strip())
+        raw_errors = parsed.get("Errors")
+        if isinstance(raw_errors, Mapping):
+            err_parts: list[str] = []
+            for key, val in raw_errors.items():
+                joined = "; ".join(str(item) for item in val) if isinstance(val, list) else str(val)
+                err_parts.append(f"{key}: {joined}")
+            if err_parts:
+                pieces.append(f"({'; '.join(err_parts)})")
+        if pieces:
+            summary = " ".join(pieces)
+            if len(summary) > _MAX_DETAIL_LEN:
+                return f"{summary[:_MAX_DETAIL_LEN]}..."
+            return summary
+
+    compact = " ".join(stripped.split())
+    if len(compact) > _MAX_DETAIL_LEN:
+        return f"{compact[:_MAX_DETAIL_LEN]}..."
+    return compact
+
+
 class MaestroError(Exception):
     """Base exception for all maestro-py errors."""
 
@@ -72,6 +113,19 @@ class MaestroConfigError(MaestroError):
 
 class MaestroAuthError(MaestroError):
     """Raised when authentication or token acquisition fails."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        response_excerpt: str | None = None,
+    ) -> None:
+        self.status_code = status_code
+        self.response_excerpt = _truncate_excerpt(response_excerpt)
+        detail = _summarize_response_detail(self.response_excerpt)
+        full_message = f"{message} — {detail}" if detail else message
+        super().__init__(full_message)
 
 
 class MaestroHTTPError(MaestroError):
@@ -88,7 +142,7 @@ class MaestroHTTPError(MaestroError):
     ) -> None:
         self.status_code = status_code
         self.method = method
-        self.url = _redact_url(url)
+        self.url = redact_url(url)
         self.response_excerpt = _truncate_excerpt(response_excerpt)
 
         parts = [message]
@@ -103,6 +157,10 @@ class MaestroHTTPError(MaestroError):
                 parts.append(f"[HTTP {self.status_code}: {hint}]")
             else:
                 parts.append(f"[HTTP {self.status_code}]")
+
+        detail = _summarize_response_detail(self.response_excerpt)
+        if detail:
+            parts.append(f"— {detail}")
 
         super().__init__(" ".join(parts))
 

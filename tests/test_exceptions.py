@@ -14,6 +14,7 @@ from maestro.exceptions import (
     MaestroHTTPError,
     MaestroModelError,
     MaestroScriptError,
+    redact_url,
 )
 
 
@@ -146,3 +147,45 @@ def test_script_error_handles_missing_location() -> None:
     assert err.error_location is None
     assert err.console == ""
     assert "MyScript" in str(err)
+
+
+def test_redact_url_masks_sensitive_query_params_only() -> None:
+    assert redact_url(None) is None
+    assert redact_url("https://example.com/path") == "https://example.com/path"
+    assert (
+        redact_url("https://example.com/p?page=1&size=50") == "https://example.com/p?page=1&size=50"
+    )
+    redacted = redact_url("https://example.com/p?access_token=abc&page=2&client_secret=xyz")
+    assert redacted is not None
+    assert "abc" not in redacted
+    assert "xyz" not in redacted
+    assert "page=2" in redacted
+    assert "REDACTED" in redacted
+
+
+def test_http_error_surfaces_maestro_json_message_and_errors() -> None:
+    err = MaestroHTTPError(
+        "Maestro API returned HTTP 400",
+        status_code=400,
+        method="POST",
+        url="https://maestro.example.com/integration/V1/bulk/export",
+        response_excerpt=(
+            '{"Message":"Invalid input.","Errors":{"input.Filter":["Enter an expression."]}}'
+        ),
+    )
+    text = str(err)
+    assert "Invalid input." in text
+    assert "input.Filter" in text
+    assert "Enter an expression." in text
+
+
+def test_auth_error_preserves_status_code_and_excerpt() -> None:
+    err = MaestroAuthError(
+        "Authentication failed",
+        status_code=403,
+        response_excerpt="User lacks WebService role",
+    )
+    assert err.status_code == 403
+    assert err.response_excerpt == "User lacks WebService role"
+    assert "Authentication failed" in str(err)
+    assert "User lacks WebService role" in str(err)
