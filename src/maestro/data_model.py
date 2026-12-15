@@ -8,6 +8,7 @@ Supports loading Maestro table and column metadata from three sources:
 
 from __future__ import annotations
 
+import concurrent.futures
 import csv
 import importlib.resources
 import pathlib
@@ -28,6 +29,39 @@ from maestro.models import (
 
 _REQUIRED_TABLE_COLUMNS = frozenset({"Table", "Namespace", "Type", "Keyed"})
 _REQUIRED_FIELD_COLUMNS = frozenset({"Table", "Namespace", "Field", "Type", "Key"})
+
+_TABLES_EXPORT_HEADERS = ("Table", "Namespace", "Type", "Keyed", "Identification Fields")
+_FIELDS_EXPORT_HEADERS = (
+    "Table",
+    "Namespace",
+    "Field",
+    "FieldNameSpace",
+    "Key",
+    "Type",
+    "referencedTable",
+    "Related Namespace",
+    "Corresponding Field",
+    "Corresponding Namespace",
+)
+
+_FALLBACK_TABLE_WORKBOOK_COLUMNS = (
+    "Name",
+    "Namespace",
+    "Type",
+    "KeyIsOptional",
+    "IdentificationFields",
+)
+_FALLBACK_FIELD_WORKBOOK_COLUMNS = (
+    "Table",
+    "Namespace",
+    "Name",
+    "Type",
+    "IsKey",
+    "RelatedTableName",
+    "RelatedTableIdentificationFields",
+    "RelatedTableName2",
+    "FieldNameSpace",
+)
 
 _DEFAULT_HELPER_VARIABLES: dict[str, str] = {
     "DataModel_IsHidden": "No",
@@ -124,6 +158,11 @@ class TableSchema:
     def key_fields(self) -> tuple[str, ...]:
         """Return names of all key fields on this table in declaration order."""
         return tuple(col.name for col in self.fields if col.is_key)
+
+    @property
+    def has_keys(self) -> bool:
+        """Return True if this table declares at least one key column."""
+        return any(col.is_key for col in self.fields)
 
     def has_field(self, name: str) -> bool:
         """Return True if a direct column named ``name`` exists on this table."""
@@ -383,6 +422,59 @@ class DataModel:
             excluded_namespaces=excluded_namespaces,
         )
 
+    def to_directory(self, directory: pathlib.Path | str) -> pathlib.Path:
+        """Export this DataModel as ``Tables.tab`` and ``Fields.tab`` for local caching."""
+        root = pathlib.Path(directory)
+        root.mkdir(parents=True, exist_ok=True)
+
+        tables_path = root / "Tables.tab"
+        with tables_path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(
+                handle,
+                fieldnames=_TABLES_EXPORT_HEADERS,
+                delimiter="\t",
+                lineterminator="\n",
+            )
+            writer.writeheader()
+            for table in self._tables.values():
+                writer.writerow(
+                    {
+                        "Table": table.ref.name,
+                        "Namespace": table.ref.namespace,
+                        "Type": table.table_type,
+                        "Keyed": "Y" if table.is_keyed else "N",
+                        "Identification Fields": ",".join(table.identification_fields),
+                    }
+                )
+
+        fields_path = root / "Fields.tab"
+        with fields_path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(
+                handle,
+                fieldnames=_FIELDS_EXPORT_HEADERS,
+                delimiter="\t",
+                lineterminator="\n",
+            )
+            writer.writeheader()
+            for table in self._tables.values():
+                for col in table.fields:
+                    writer.writerow(
+                        {
+                            "Table": table.ref.name,
+                            "Namespace": table.ref.namespace,
+                            "Field": col.name,
+                            "FieldNameSpace": col.field_namespace or table.ref.namespace,
+                            "Key": "Y" if col.is_key else "N",
+                            "Type": col.datatype,
+                            "referencedTable": col.referenced_table or "",
+                            "Related Namespace": col.referenced_namespace or "",
+                            "Corresponding Field": col.corresponding_field or "",
+                            "Corresponding Namespace": col.corresponding_namespace or "",
+                        }
+                    )
+
+        return root
+
     @classmethod
     def from_workbook(
         cls,
@@ -390,66 +482,102 @@ class DataModel:
         *,
         workbook: WorkbookRef | str = "KXSHelperREST",
         scenario: ScenarioRef | None = None,
-        page_size: int = 500,
+        page_size: int = 2000,
         excluded_namespaces: Iterable[str] = ("System",),
     ) -> DataModel:
-        """Load a live DataModel from a Maestro helper workbook (e.g. ``KXSHelperREST``)."""
+        """Load a live DataModel from a Maestro helper workbook (e.g. ``KXSHelperREST``).
+
+        Fetches ``DataModel_Tables`` and ``DataModel_Fields`` concurrently using
+        separate worksheet query handles, while paging each individual ``queryId``
+        strictly sequentially (as required by Maestro's worksheet cursor lifecycle).
+        """
         if page_size < 1:
             raise MaestroModelError("page_size must be >= 1")
         wb_ref = WorkbookRef(name=workbook) if isinstance(workbook, str) else workbook
         target_scenario = scenario or client.default_scenario
 
-        raw_table_rows = _fetch_helper_worksheet_rows(
-            client=client,
-            workbook=wb_ref,
+        if client.max_connections >= 2:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                tables_future = pool.submit(
+                    _fetch_helper_worksheet_rows,
+                    client=client,
+                    workbook=wb_ref,
+                    worksheet_name="DataModel_Tables",
+                    scenario=target_scenario,
+                    page_size=page_size,
+                )
+                fields_future = pool.submit(
+                    _fetch_helper_worksheet_rows,
+                    client=client,
+                    workbook=wb_ref,
+                    worksheet_name="DataModel_Fields",
+                    scenario=target_scenario,
+                    page_size=page_size,
+                )
+                table_col_ids, raw_table_rows = tables_future.result()
+                field_col_ids, raw_field_rows = fields_future.result()
+        else:
+            table_col_ids, raw_table_rows = _fetch_helper_worksheet_rows(
+                client=client,
+                workbook=wb_ref,
+                worksheet_name="DataModel_Tables",
+                scenario=target_scenario,
+                page_size=page_size,
+            )
+            field_col_ids, raw_field_rows = _fetch_helper_worksheet_rows(
+                client=client,
+                workbook=wb_ref,
+                worksheet_name="DataModel_Fields",
+                scenario=target_scenario,
+                page_size=page_size,
+            )
+
+        table_idx = _build_column_index(
+            table_col_ids,
+            fallback=_FALLBACK_TABLE_WORKBOOK_COLUMNS,
+            required=("Name", "Namespace", "Type"),
             worksheet_name="DataModel_Tables",
-            scenario=target_scenario,
-            page_size=page_size,
         )
-        raw_field_rows = _fetch_helper_worksheet_rows(
-            client=client,
-            workbook=wb_ref,
+        field_idx = _build_column_index(
+            field_col_ids,
+            fallback=_FALLBACK_FIELD_WORKBOOK_COLUMNS,
+            required=("Table", "Namespace", "Name", "Type", "IsKey"),
             worksheet_name="DataModel_Fields",
-            scenario=target_scenario,
-            page_size=page_size,
         )
 
         table_dicts: list[dict[str, str]] = []
         for values in raw_table_rows:
-            if len(values) < 4:
-                raise MaestroModelError(
-                    f"DataModel_Tables row expected >= 4 values, got {len(values)}"
-                )
             table_dicts.append(
                 {
-                    "Table": values[0],
-                    "Namespace": values[1],
-                    "Type": values[2],
-                    "Keyed": values[3],
-                    "Identification Fields": values[4] if len(values) > 4 else "",
+                    "Table": _cell(values, table_idx, "Name", required=True),
+                    "Namespace": _cell(values, table_idx, "Namespace", required=True),
+                    "Type": _cell(values, table_idx, "Type", required=True),
+                    "Keyed": _cell(values, table_idx, "KeyIsOptional", required=False),
+                    "Identification Fields": _cell(
+                        values, table_idx, "IdentificationFields", required=False
+                    ),
                 }
             )
 
         field_dicts: list[dict[str, str]] = []
         for values in raw_field_rows:
-            if len(values) < 9:
-                raise MaestroModelError(
-                    f"DataModel_Fields row expected >= 9 values, got {len(values)}"
-                )
-            related_qualified = values[7]
+            namespace = _cell(values, field_idx, "Namespace", required=True)
+            ref_table = _cell(values, field_idx, "RelatedTableName", required=False)
+            related_qualified = _cell(values, field_idx, "RelatedTableName2", required=False)
             related_ns = (
-                related_qualified.split("::", 1)[0] if "::" in related_qualified else values[1]
+                related_qualified.split("::", 1)[0] if "::" in related_qualified else namespace
             )
             field_dicts.append(
                 {
-                    "Table": values[0],
-                    "Namespace": values[1],
-                    "Field": values[2],
-                    "Type": values[3],
-                    "Key": values[4],
-                    "referencedTable": values[5],
-                    "Related Namespace": related_ns if values[5].strip() else "",
-                    "FieldNameSpace": values[8],
+                    "Table": _cell(values, field_idx, "Table", required=True),
+                    "Namespace": namespace,
+                    "Field": _cell(values, field_idx, "Name", required=True),
+                    "Type": _cell(values, field_idx, "Type", required=True),
+                    "Key": _cell(values, field_idx, "IsKey", required=True),
+                    "referencedTable": ref_table,
+                    "Related Namespace": related_ns if ref_table.strip() else "",
+                    "FieldNameSpace": _cell(values, field_idx, "FieldNameSpace", required=False)
+                    or namespace,
                 }
             )
 
@@ -457,6 +585,7 @@ class DataModel:
             table_rows=table_dicts,
             field_rows=field_dicts,
             excluded_namespaces=excluded_namespaces,
+            derive_keyed_from_fields=True,
         )
 
     @classmethod
@@ -466,6 +595,7 @@ class DataModel:
         table_rows: Sequence[Mapping[str, str]],
         field_rows: Sequence[Mapping[str, str]],
         excluded_namespaces: Iterable[str],
+        derive_keyed_from_fields: bool = False,
     ) -> DataModel:
         excluded = frozenset(excluded_namespaces)
 
@@ -509,14 +639,20 @@ class DataModel:
                 continue
 
             ref = TableRef(namespace=namespace, name=table_name)
+            table_fields = tuple(fields_by_table.get(ref, ()))
+            is_keyed = (
+                any(col.is_key for col in table_fields)
+                if derive_keyed_from_fields
+                else _parse_yes_no(row.get("Keyed"))
+            )
             tables[ref] = TableSchema(
                 ref=ref,
                 table_type=(row.get("Type") or "Input").strip() or "Input",
-                is_keyed=_parse_yes_no(row.get("Keyed")),
+                is_keyed=is_keyed,
                 identification_fields=_parse_identification_fields(
                     row.get("Identification Fields")
                 ),
-                fields=tuple(fields_by_table.get(ref, ())),
+                fields=table_fields,
             )
 
         return cls(tables)
@@ -542,6 +678,34 @@ def _read_tsv_dicts(
         return rows
 
 
+def _build_column_index(
+    column_ids: Sequence[str],
+    *,
+    fallback: Sequence[str],
+    required: Sequence[str],
+    worksheet_name: str,
+) -> dict[str, int]:
+    names = column_ids if column_ids else fallback
+    index = {col_id: idx for idx, col_id in enumerate(names)}
+    missing = [col for col in required if col not in index]
+    if missing:
+        raise MaestroModelError(
+            f"Worksheet {worksheet_name!r} missing required column IDs: {missing}"
+        )
+    return index
+
+
+def _cell(values: Sequence[str], index: Mapping[str, int], col_id: str, *, required: bool) -> str:
+    pos = index.get(col_id)
+    if pos is None or pos >= len(values):
+        if required:
+            raise MaestroModelError(
+                f"Worksheet row missing required column {col_id!r} (row length {len(values)})"
+            )
+        return ""
+    return values[pos]
+
+
 def _fetch_helper_worksheet_rows(
     *,
     client: MaestroClient,
@@ -549,7 +713,7 @@ def _fetch_helper_worksheet_rows(
     worksheet_name: str,
     scenario: ScenarioRef,
     page_size: int,
-) -> list[list[str]]:
+) -> tuple[tuple[str, ...], list[list[str]]]:
     payload: dict[str, Any] = {
         "Scenario": scenario.to_api_dict(),
         "WorkbookParameters": {
@@ -575,6 +739,13 @@ def _fetch_helper_worksheet_rows(
             f"Worksheet {worksheet_name!r} not found in helper workbook {workbook.name!r}"
         )
 
+    raw_columns = target_ws.get("Columns")
+    column_ids: list[str] = []
+    if isinstance(raw_columns, list):
+        for col_meta in raw_columns:
+            if isinstance(col_meta, Mapping) and isinstance(col_meta.get("Id"), str):
+                column_ids.append(col_meta["Id"])
+
     query_handle = target_ws.get("QueryHandle")
     if not isinstance(query_handle, Mapping) or not isinstance(query_handle.get("QueryID"), str):
         raise MaestroModelError(
@@ -588,8 +759,11 @@ def _fetch_helper_worksheet_rows(
             f"Worksheet {worksheet_name!r} returned invalid TotalRowCount: {total_rows!r}"
         )
 
-    all_rows: list[list[str]] = []
-    for start_row in range(0, total_rows, page_size):
+    offsets = list(range(0, total_rows, page_size))
+    if not offsets:
+        return tuple(column_ids), []
+
+    def _fetch_page(start_row: int) -> list[list[str]]:
         page_resp = client.get_json(
             client.worksheet_url,
             params={
@@ -606,9 +780,17 @@ def _fetch_helper_worksheet_rows(
             raise MaestroModelError(
                 f"Worksheet page for {worksheet_name!r} missing 'Rows' list at startRow={start_row}"
             )
+        parsed: list[list[str]] = []
         for record in rows:
             if not isinstance(record, Mapping) or not isinstance(record.get("Values"), list):
                 raise MaestroModelError(f"Malformed worksheet row in {worksheet_name!r}")
-            all_rows.append([str(val) for val in record["Values"]])
+            parsed.append([str(val) for val in record["Values"]])
+        return parsed
 
-    return all_rows
+    # Maestro's worksheet queryId cursor is strictly sequential per handle and
+    # closes automatically when the last record is read.
+    all_rows: list[list[str]] = []
+    for start_row in offsets:
+        all_rows.extend(_fetch_page(start_row))
+
+    return tuple(column_ids), all_rows

@@ -40,6 +40,7 @@ documentation stays synchronized with implementation.
 | Key & boolean flags | String `'Y'`/`'N'` on `Column.key` and `Table.keyed` | Typed `bool` (`ColumnSchema.is_key`, `TableSchema.is_keyed`) | Eliminates stringly-typed flag checks under `mypy --strict`. |
 | Nested field validation | `_validate_fully_qualified_field_name` could overwrite `isValid = False` back to `True` on a later segment | Strict step-by-step traversal in `get_field()` / `validate_field()` failing loudly on any invalid or non-reference intermediate segment | Eliminates false-positive field validation. |
 | Reference key explosion | Recursive `DataTable.explode_reference_field()` with no cycle guard | `DataModel.explode_reference_field(table, column)` with `visited` set raising `MaestroModelError` on cycles | Prevents `RecursionError` on self-referential tables (e.g. `Part.ReferencePart`). |
+| Live workbook column mapping & caching (`#20`) | Hardcoded positional row indices (`values[0..8]`), sequential page fetches, no export/cache helper | Maps columns by `Column.Id` (positional fallback), reconciles `is_keyed`/`has_keys` against `KeyIsOptional`, fetches pages concurrently via `ThreadPoolExecutor`, and supports `DataModel.to_directory(path)` local TSV caching | Resilient to helper-workbook column reordering, faster live loads, and consistent key semantics (`Mfg::OnHand`). |
 
 ---
 
