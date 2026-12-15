@@ -1,4 +1,4 @@
-# AGENTS.md — my-project
+# AGENTS.md — maestro-py
 
 Read this before editing anything here. It is the always-on brief for any coding
 agent (Antigravity/agy, Codex, Claude Code, Cursor) working in this repository.
@@ -9,8 +9,8 @@ agent (Antigravity/agy, Codex, Claude Code, Cursor) working in this repository.
 uv sync
 uv run python tests/test_fixture_integrity.py
 uv run python tests/test_repo_boundary.py
-uv run ruff check src tests scripts .agents/hooks
-uv run ruff format --check src tests scripts .agents/hooks
+uv run ruff check src tests .agents/hooks
+uv run ruff format --check src tests .agents/hooks
 uv run mypy src
 uv run pytest
 ```
@@ -19,7 +19,7 @@ uv run pytest
 
 1. **No secrets in code, logs, or commits.** Never edit `.env*` secret files (only `.env.example`), never print credential values, and never add literal tokens/passwords.
 2. **Golden fixtures are byte-identical contracts.** Never modify files under `tests/fixtures/` without explicit owner approval. Integrity is pinned in `tests/fixture_checksums.sha256` and verified by `tests/test_fixture_integrity.py`.
-3. **Every tracked `.py`/`.sh` file must be classified** in `tests/repo_boundary_allowlist.json` (role, owner, reason) in the same commit; no stray `.py`/`.sh` scripts at the repository root.
+3. **Every tracked `.py`/`.sh` file must be classified** in `tests/repo_boundary_allowlist.json` (role, owner, reason) in the same commit; no stray `.py`/`.sh` at the repository root.
 4. **Never weaken tests.** Never skip, `xfail`, delete, or loosen existing assertions to get green. `0 failed` and `0 ResourceWarning` leaks (enforced by `tests/conftest.py`) are mandatory.
 5. **Approval gates (always ask first):** New dependencies, public API/schema/architecture changes, fixture checksum updates, file/data deletions, pushing branches, opening/merging PRs, or closing issues.
 

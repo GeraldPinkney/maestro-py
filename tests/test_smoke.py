@@ -8,13 +8,13 @@ import pathlib
 import subprocess
 import sys
 
-from my_package import __version__, cli, logging_utils
+from maestro import __version__, cli, logging_utils
 
 
 def test_package_and_cli_import_cleanly_in_fresh_interpreter(repo_root: pathlib.Path) -> None:
     """Importing the package and CLI module must produce zero stderr output."""
     proc = subprocess.run(
-        [sys.executable, "-c", "import my_package, my_package.cli, my_package.logging_utils"],
+        [sys.executable, "-c", "import maestro, maestro.cli, maestro.logging_utils"],
         cwd=repo_root,
         capture_output=True,
         text=True,

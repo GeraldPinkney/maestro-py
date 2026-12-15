@@ -1,4 +1,4 @@
-# agentic-python-template (`my-project`)
+# agentic-python-template (`maestro-py`)
 
 A reusable, opinionated Python project template built for **Antigravity (`agy`)** and modern agentic coding workflows. It works out of the box both as a **GitHub Template Repository** (*"Use this template"*) and as a **Copier template**.
 
@@ -26,7 +26,7 @@ A reusable, opinionated Python project template built for **Antigravity (`agy`)*
 ### Option A — GitHub "Use this template"
 
 1. Click **Use this template → Create a new repository** on GitHub and clone your new repo.
-2. Run the one-shot bootstrapper to rename `my-project` / `my_package`, toggle optional overlays, and reset `CHANGELOG.md`:
+2. Run the one-shot bootstrapper to rename `maestro-py` / `maestro`, toggle optional overlays, and reset `CHANGELOG.md`:
    ```bash
    uv run python scripts/bootstrap.py \
      --project-name my-service \
@@ -55,7 +55,7 @@ Copier prompts for project metadata and optional overlays, then invokes `scripts
 
 ```bash
 uv sync
-uv run my-project --help
+uv run maestro-py --help
 uv run python tests/test_fixture_integrity.py
 uv run python tests/test_repo_boundary.py
 uv run ruff check src tests scripts .agents/hooks

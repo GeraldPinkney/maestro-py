@@ -8,4 +8,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Initial project template scaffolding (`src/` layout, `uv`, `ruff`, `mypy --strict`, `pytest`, Antigravity `.agents/` rules/skills/hooks, SHA-256 fixture integrity gate, generalized repo boundary gate, hardened cross-OS CI with `pip-audit`, optional Docker overlay, and GitHub Template + Copier bootstrapper).
+- Initial project setup.

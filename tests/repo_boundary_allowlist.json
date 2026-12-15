@@ -10,22 +10,17 @@
     "owner": "platform",
     "reason": "Antigravity PreToolUse safety guard blocking secret/fixture edits and gating remote git/gh mutations"
   },
-  "scripts/bootstrap.py": {
-    "role": "script",
-    "owner": "platform",
-    "reason": "One-shot and Copier template bootstrapper"
-  },
-  "src/my_package/__init__.py": {
+  "src/maestro/__init__.py": {
     "role": "package",
     "owner": "core",
     "reason": "Package metadata and public exports"
   },
-  "src/my_package/cli.py": {
+  "src/maestro/cli.py": {
     "role": "cli_entry",
     "owner": "core",
     "reason": "CLI entry point wired via [project.scripts]"
   },
-  "src/my_package/logging_utils.py": {
+  "src/maestro/logging_utils.py": {
     "role": "package",
     "owner": "core",
     "reason": "Structured UTC JSONL event logging helpers"
@@ -39,16 +34,6 @@
     "role": "test",
     "owner": "platform",
     "reason": "Antigravity hooks.json schema and PreToolUse safety guard tests"
-  },
-  "tests/test_bootstrap.py": {
-    "role": "test",
-    "owner": "platform",
-    "reason": "End-to-end tests for scripts/bootstrap.py renaming and overlay toggles"
-  },
-  "tests/test_docker_overlay.py": {
-    "role": "test",
-    "owner": "platform",
-    "reason": "Static contract tests for Dockerfile, .dockerignore, and docker-compose.yml"
   },
   "tests/test_fixture_integrity.py": {
     "role": "test",

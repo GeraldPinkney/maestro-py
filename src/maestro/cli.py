@@ -5,13 +5,13 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
-from my_package import __version__
+from maestro import __version__
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="my-project",
-        description="Starter CLI scaffolded from agentic-python-template.",
+        prog="maestro-py",
+        description="Modern Python client library for Kinaxis Maestro (formerly RapidResponse).",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command")

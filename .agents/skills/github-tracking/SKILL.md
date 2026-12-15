@@ -9,7 +9,7 @@ description: >-
 # GitHub Issues & PR Workflow
 
 Use the `gh` CLI to keep GitHub Issues, branches, and PRs synchronized with local work.
-Target repository: `GeraldPinkney/my-project` (auto-detected by `gh` from the `origin` remote).
+Target repository: `GeraldPinkney/maestro-py` (auto-detected by `gh` from the `origin` remote).
 
 ## Prerequisites Check
 ```bash
