@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import pathlib
+import threading
+import time
 
 import httpx
 import pytest
@@ -213,3 +215,192 @@ def test_from_workbook_supports_custom_name_pagination_and_excludes_system() -> 
     assert dm.validate_field("Mfg::Part", "Site.Value") is True
     # 2 POSTs + 2 pages for Tables (3 rows / 2) + 2 pages for Fields (3 rows / 2) = 6 calls
     assert len(seen_requests) == 6
+
+
+def test_from_workbook_maps_reordered_columns_by_id_and_reconciles_key_is_optional() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            payload = json.loads(request.read().decode("utf-8"))
+            ws_name = payload["WorkbookParameters"]["WorksheetNames"][0]
+            if ws_name == "DataModel_Tables":
+                return httpx.Response(
+                    200,
+                    json={
+                        "Worksheets": [
+                            {
+                                "Name": "DataModel_Tables",
+                                "QueryHandle": {"QueryID": "#QT1"},
+                                "TotalRowCount": 2,
+                                # Intentionally reversed / reordered columns
+                                "Columns": [
+                                    {"Id": "IdentificationFields"},
+                                    {"Id": "KeyIsOptional"},
+                                    {"Id": "Type"},
+                                    {"Id": "Namespace"},
+                                    {"Id": "Name"},
+                                ],
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "Worksheets": [
+                        {
+                            "Name": "DataModel_Fields",
+                            "QueryHandle": {"QueryID": "#QF1"},
+                            "TotalRowCount": 2,
+                            "Columns": [
+                                {"Id": "FieldNameSpace"},
+                                {"Id": "RelatedTableName2"},
+                                {"Id": "RelatedTableName"},
+                                {"Id": "IsKey"},
+                                {"Id": "Type"},
+                                {"Id": "Name"},
+                                {"Id": "Namespace"},
+                                {"Id": "Table"},
+                            ],
+                        }
+                    ]
+                },
+            )
+
+        params = dict(request.url.params)
+        if params["worksheetName"] == "DataModel_Tables":
+            return httpx.Response(
+                200,
+                json={
+                    "Rows": [
+                        {"Values": ["", "Y", "Input", "Mfg", "Part"]},
+                        {"Values": ["Part,Location,Quantity", "Y", "Input", "Mfg", "OnHand"]},
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "Rows": [
+                    {"Values": ["Mfg", "", "", "Y", "String", "Name", "Mfg", "Part"]},
+                    {"Values": ["Mfg", "", "", "N", "Quantity", "Quantity", "Mfg", "OnHand"]},
+                ]
+            },
+        )
+
+    cfg = MaestroConfig(base_url="https://maestro.example.com", auth=BasicAuth("u", "p"))
+    with MaestroClient(cfg, transport=httpx.MockTransport(handler)) as client:
+        dm = DataModel.from_workbook(client, workbook="KXSHelperREST")
+
+    part = dm.get_table("Mfg::Part")
+    on_hand = dm.get_table("Mfg::OnHand")
+    assert part.has_keys is True
+    assert part.is_keyed is True
+    assert on_hand.has_keys is False
+    assert on_hand.is_keyed is False
+    assert on_hand.identification_fields == ("Part", "Location", "Quantity")
+
+
+def test_from_workbook_pages_each_query_sequentially_and_fetches_worksheets_concurrently() -> None:
+    lock = threading.Lock()
+    observed_starts: list[int] = []
+    total_tables = 6
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            payload = json.loads(request.read().decode("utf-8"))
+            ws_name = payload["WorkbookParameters"]["WorksheetNames"][0]
+            count = total_tables if ws_name == "DataModel_Tables" else 0
+            return httpx.Response(
+                200,
+                json={
+                    "Worksheets": [
+                        {
+                            "Name": ws_name,
+                            "QueryHandle": {"QueryID": f"#Q_{ws_name}"},
+                            "TotalRowCount": count,
+                        }
+                    ]
+                },
+            )
+
+        params = dict(request.url.params)
+        start = int(params["startRow"])
+        with lock:
+            observed_starts.append(start)
+        time.sleep(0.005)
+        return httpx.Response(
+            200,
+            json={
+                "Rows": [
+                    {"Values": [f"Table_{start}", "Mfg", "Input", "N", ""]},
+                ]
+            },
+        )
+
+    cfg = MaestroConfig(
+        base_url="https://maestro.example.com",
+        auth=BasicAuth("u", "p"),
+        max_connections=4,
+    )
+    with MaestroClient(cfg, transport=httpx.MockTransport(handler)) as client:
+        dm = DataModel.from_workbook(client, page_size=1)
+
+    assert [t.ref.name for t in dm.tables] == [f"Table_{i}" for i in range(total_tables)]
+    # Within a single worksheet queryId, pages must be fetched strictly in ascending order
+    assert observed_starts == list(range(total_tables))
+
+
+def test_to_directory_round_trips_full_schema_and_references(tmp_path: pathlib.Path) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    _write_synthetic_tsv(src_dir)
+    original = DataModel.from_directory(src_dir)
+
+    export_dir = tmp_path / "cached_snapshot"
+    written_dir = original.to_directory(export_dir)
+    assert written_dir == export_dir
+    assert (export_dir / "Tables.tab").is_file()
+    assert (export_dir / "Fields.tab").is_file()
+
+    reloaded = DataModel.from_directory(export_dir)
+    assert len(reloaded) == len(original)
+    assert reloaded.tables == original.tables
+    assert reloaded.get_field("Mfg::PartCustomer", "Part.Site.Value") == original.get_field(
+        "Mfg::PartCustomer", "Part.Site.Value"
+    )
+    assert reloaded.explode_reference_field(
+        "Mfg::PartCustomer", reloaded.get_table("Mfg::PartCustomer").get_field("Part")
+    ) == original.explode_reference_field(
+        "Mfg::PartCustomer", original.get_table("Mfg::PartCustomer").get_field("Part")
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_init_body",
+    [
+        {},
+        {"Worksheets": [{"Name": "OtherSheet"}]},
+        {"Worksheets": [{"Name": "DataModel_Tables"}]},
+        {
+            "Worksheets": [
+                {
+                    "Name": "DataModel_Tables",
+                    "QueryHandle": {"QueryID": "#Q1"},
+                    "TotalRowCount": -1,
+                }
+            ]
+        },
+    ],
+)
+def test_from_workbook_raises_model_error_on_malformed_responses(
+    bad_init_body: dict[str, object],
+) -> None:
+    cfg = MaestroConfig(base_url="https://maestro.example.com", auth=BasicAuth("u", "p"))
+    with (
+        MaestroClient(
+            cfg,
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, json=bad_init_body)),
+        ) as client,
+        pytest.raises(MaestroModelError),
+    ):
+        DataModel.from_workbook(client)
