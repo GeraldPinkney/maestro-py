@@ -50,6 +50,11 @@
     "owner": "core",
     "reason": "Immutable core domain models and Maestro REST API payload helpers"
   },
+  "src/maestro/scripts.py": {
+    "role": "package",
+    "owner": "core",
+    "reason": "Kinaxis Maestro Script execution resource and run_script helper"
+  },
   "tests/conftest.py": {
     "role": "test",
     "owner": "core",
@@ -95,6 +100,11 @@
     "owner": "core",
     "reason": "Opt-in live integration tests for DataModel.from_workbook against local Maestro"
   },
+  "tests/test_integration_scripts.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Opt-in live integration tests for Maestro Script execution against local Maestro"
+  },
   "tests/test_models.py": {
     "role": "test",
     "owner": "core",
@@ -104,6 +114,11 @@
     "role": "test",
     "owner": "platform",
     "reason": "Repository boundary allowlist and root-cleanliness gate with synthetic self-tests"
+  },
+  "tests/test_scripts.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Unit tests for Maestro Script execution and URL encoding via httpx.MockTransport"
   },
   "tests/test_smoke.py": {
     "role": "test",

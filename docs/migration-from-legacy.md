@@ -40,3 +40,14 @@ documentation stays synchronized with implementation.
 | Key & boolean flags | String `'Y'`/`'N'` on `Column.key` and `Table.keyed` | Typed `bool` (`ColumnSchema.is_key`, `TableSchema.is_keyed`) | Eliminates stringly-typed flag checks under `mypy --strict`. |
 | Nested field validation | `_validate_fully_qualified_field_name` could overwrite `isValid = False` back to `True` on a later segment | Strict step-by-step traversal in `get_field()` / `validate_field()` failing loudly on any invalid or non-reference intermediate segment | Eliminates false-positive field validation. |
 | Reference key explosion | Recursive `DataTable.explode_reference_field()` with no cycle guard | `DataModel.explode_reference_field(table, column)` with `visited` set raising `MaestroModelError` on cycles | Prevents `RecursionError` on self-referential tables (e.g. `Part.ReferencePart`). |
+
+---
+
+## Script Execution (`#10`)
+
+| Area | Legacy `RapidResponse` | `maestro-py` | Rationale |
+| :--- | :--- | :--- | :--- |
+| Script error handling | `Script.execute()` caught and silently swallowed `ScriptError`, requiring callers to inspect `script.status` | `Script.execute()` and `run_script()` raise `MaestroScriptError` by default (`raise_on_error=True`), with opt-in `raise_on_error=False` for raw `ScriptResult(status="Error")` inspection | Fail-loud by default so failed Maestro scripts cannot silently pass downstream steps. |
+| URL encoding | Manual `.replace('&', '%26').replace(' ', '%20')` missed `/`, `#`, `%`, and Unicode | Standard `urllib.parse.quote(name, safe="")` | Safely handles all valid Maestro script names in URL paths. |
+| HTTP lifecycle | Each `Script` created and closed its own `requests.Session` | Borrows the shared context-managed `MaestroClient` | Zero per-resource session churn or `ResourceWarning` leaks. |
+| Return value & state | `execute()` returned `None`; callers read mutable `.console`/`.value` | `execute()` returns immutable `ScriptResult(console, value, status)` and resets prior state before each run | Ergonomic one-shot `run_script()` support and no stale values leaking across runs. |

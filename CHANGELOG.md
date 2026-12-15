@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sync-first `MaestroClient` and `MaestroConfig` (`src/maestro/client.py`) backed by `httpx`, with `BasicAuth` and thread-safe cached `OAuth2ClientCredentialsAuth` (`src/maestro/auth.py`).
 - Opt-in live local Maestro integration test harness (`.env.example`, `live_maestro_client` fixture, `tests/test_integration_client.py`).
 - Packaged Maestro metadata assets (`src/maestro/data/`) and O(N)-indexed `DataModel` parser with `from_package()`, `from_directory()`, `from_workbook()`, nested reference resolution, and cycle-safe key explosion (`src/maestro/data_model.py`).
+- Kinaxis Maestro `Script` execution resource and `run_script()` helper with full path URL encoding and fail-loud `MaestroScriptError` handling (`src/maestro/scripts.py`).
 
 ### Fixed
 - Redact sensitive query parameters in `MaestroClient` structured logs and `MaestroAuthError` messages via `redact_url()`.
