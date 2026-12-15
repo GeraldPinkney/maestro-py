@@ -208,3 +208,73 @@ def test_client_wraps_timeout_and_invalid_json() -> None:
         pytest.raises(MaestroHTTPError),
     ):
         client.get_json(client.worksheet_url)
+
+
+def test_client_redacts_query_secrets_in_structured_logs_and_auth_errors(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    url_with_secret = (
+        "https://maestro.example.com/rapidresponse/integration/V1/data/worksheet"
+        "?access_token=live-tok-999&pageSize=10"
+    )
+
+    def handler_403(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, text='{"Message":"Access denied for user"}')
+
+    with (
+        caplog.at_level(logging.DEBUG, logger="maestro.client"),
+        MaestroClient(_basic_config(), transport=httpx.MockTransport(handler_403)) as client,
+        pytest.raises(MaestroAuthError) as exc_info,
+    ):
+        client.get_json(url_with_secret)
+
+    assert exc_info.value.status_code == 403
+    assert "Access denied for user" in (exc_info.value.response_excerpt or "")
+    assert "live-tok-999" not in str(exc_info.value)
+    maestro_records = [r for r in caplog.records if r.name.startswith("maestro.")]
+    assert maestro_records
+    for record in maestro_records:
+        assert "live-tok-999" not in record.getMessage()
+        assert "REDACTED" in record.getMessage()
+
+    caplog.clear()
+
+    def failing_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=request)
+
+    with (
+        caplog.at_level(logging.DEBUG, logger="maestro.client"),
+        MaestroClient(_basic_config(), transport=httpx.MockTransport(failing_handler)) as client,
+        pytest.raises(MaestroHTTPError),
+    ):
+        client.get_json(url_with_secret)
+
+    maestro_records = [r for r in caplog.records if r.name.startswith("maestro.")]
+    assert maestro_records
+    for record in maestro_records:
+        assert "live-tok-999" not in record.getMessage()
+        assert "REDACTED" in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    ("env_override", "expected_key"),
+    [
+        ({"MAESTRO_VERIFY_SSL": "maybe"}, "MAESTRO_VERIFY_SSL"),
+        ({"MAESTRO_MAX_CONNECTIONS": "not-an-int"}, "MAESTRO_MAX_CONNECTIONS"),
+        ({"MAESTRO_CONNECT_TIMEOUT": "not-a-float"}, "MAESTRO_CONNECT_TIMEOUT"),
+        ({"MAESTRO_READ_TIMEOUT": "abc"}, "MAESTRO_READ_TIMEOUT"),
+    ],
+)
+def test_config_from_env_rejects_malformed_numeric_and_bool_values(
+    env_override: dict[str, str],
+    expected_key: str,
+) -> None:
+    base_env = {
+        "MAESTRO_URL": "http://localhost/rapidresponse",
+        "MAESTRO_AUTH_TYPE": "basic",
+        "MAESTRO_USERNAME": "u",
+        "MAESTRO_PASSWORD": "p",
+    }
+    base_env.update(env_override)
+    with pytest.raises(MaestroConfigError, match=expected_key):
+        MaestroConfig.from_env(base_env)
