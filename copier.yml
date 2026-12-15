@@ -1,0 +1,64 @@
+# Copier scaffolding configuration (run with: uvx copier copy --trust gh:GeraldPinkney/agentic-python-template <dest>)
+_min_copier_version: "9.0.0"
+_answers_file: .copier-answers.yml
+_exclude:
+  - ".git"
+  - ".venv"
+  - "__pycache__"
+  - ".pytest_cache"
+  - ".ruff_cache"
+  - ".mypy_cache"
+  - "uv.lock"
+
+project_name:
+  type: str
+  help: "Repository and distribution name (kebab-case, e.g. my-service)"
+  default: my-project
+
+package_name:
+  type: str
+  help: "Importable Python package name (snake_case, e.g. my_service)"
+  default: "{{ project_name | lower | replace('-', '_') | replace(' ', '_') }}"
+
+github_owner:
+  type: str
+  help: "GitHub user or organization owning the repository"
+  default: GeraldPinkney
+
+description:
+  type: str
+  help: "One-line project description"
+  default: "Python service scaffolded from agentic-python-template."
+
+include_docker:
+  type: bool
+  help: "Include multi-stage Dockerfile, .dockerignore, and docker-compose.yml?"
+  default: true
+
+include_repo_boundary:
+  type: bool
+  help: "Include tracked .py/.sh boundary allowlist gate (tests/test_repo_boundary.py)?"
+  default: true
+
+include_golden_fixtures:
+  type: bool
+  help: "Include SHA-256 golden fixture integrity manifest and gate?"
+  default: true
+
+include_agent_hooks:
+  type: bool
+  help: "Include Antigravity .agents/hooks.json PreToolUse safety guard?"
+  default: true
+
+_tasks:
+  - >-
+    {{ _copier_python }} scripts/bootstrap.py
+    --project-name "{{ project_name }}"
+    --package-name "{{ package_name }}"
+    --github-owner "{{ github_owner }}"
+    --description "{{ description }}"
+    {% if not include_docker %}--no-docker{% endif %}
+    {% if not include_repo_boundary %}--no-repo-boundary{% endif %}
+    {% if not include_golden_fixtures %}--no-golden-fixtures{% endif %}
+    {% if not include_agent_hooks %}--no-agent-hooks{% endif %}
+    --cleanup-template-files

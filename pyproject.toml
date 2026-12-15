@@ -1,0 +1,64 @@
+[project]
+name = "my-project"
+version = "0.1.0"
+description = "Starter Python project scaffolded from agentic-python-template."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+my-project = "my_package.cli:main"
+
+[dependency-groups]
+dev = [
+  "mypy>=1.14",
+  "pip-audit>=2.8",
+  "pytest>=8.3",
+  "pytest-cov>=6.0",
+  "ruff>=0.9",
+  "tzdata>=2024.1; sys_platform == 'win32'",
+]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/my_package"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "PT"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["PT011"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_configs = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+python_files = ["test_*.py"]
+addopts = "-q -ra --strict-markers --strict-config"
+markers = [
+  "slow: long-running tests excluded from quick inner loops",
+  "integration: tests requiring external services or containers",
+]
+filterwarnings = [
+  "default",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["my_package"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 80

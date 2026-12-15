@@ -1,0 +1,11 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: my-project:local
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      LOG_LEVEL: INFO

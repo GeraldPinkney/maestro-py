@@ -1,0 +1,68 @@
+{
+  "_comment": [
+    "Every tracked .py/.sh in this repository must be classified here.",
+    "Valid roles: package (src/ library), cli_entry (CLI entrypoint), script (dev/automation),",
+    "hook (Antigravity lifecycle hook), test (pytest suite), ops (operational helper).",
+    "Stray .py/.sh files at the repository root are rejected by tests/test_repo_boundary.py."
+  ],
+  ".agents/hooks/guard_pretool.py": {
+    "role": "hook",
+    "owner": "platform",
+    "reason": "Antigravity PreToolUse safety guard blocking secret/fixture edits and gating remote git/gh mutations"
+  },
+  "scripts/bootstrap.py": {
+    "role": "script",
+    "owner": "platform",
+    "reason": "One-shot and Copier template bootstrapper"
+  },
+  "src/my_package/__init__.py": {
+    "role": "package",
+    "owner": "core",
+    "reason": "Package metadata and public exports"
+  },
+  "src/my_package/cli.py": {
+    "role": "cli_entry",
+    "owner": "core",
+    "reason": "CLI entry point wired via [project.scripts]"
+  },
+  "src/my_package/logging_utils.py": {
+    "role": "package",
+    "owner": "core",
+    "reason": "Structured UTC JSONL event logging helpers"
+  },
+  "tests/conftest.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Shared pytest fixtures and ResourceWarning session-fail gate"
+  },
+  "tests/test_agent_hooks.py": {
+    "role": "test",
+    "owner": "platform",
+    "reason": "Antigravity hooks.json schema and PreToolUse safety guard tests"
+  },
+  "tests/test_bootstrap.py": {
+    "role": "test",
+    "owner": "platform",
+    "reason": "End-to-end tests for scripts/bootstrap.py renaming and overlay toggles"
+  },
+  "tests/test_docker_overlay.py": {
+    "role": "test",
+    "owner": "platform",
+    "reason": "Static contract tests for Dockerfile, .dockerignore, and docker-compose.yml"
+  },
+  "tests/test_fixture_integrity.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Single-source SHA-256 golden fixture integrity gate and unit tests"
+  },
+  "tests/test_repo_boundary.py": {
+    "role": "test",
+    "owner": "platform",
+    "reason": "Repository boundary allowlist and root-cleanliness gate with synthetic self-tests"
+  },
+  "tests/test_smoke.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Fresh-interpreter import smoke tests and starter package unit tests"
+  }
+}

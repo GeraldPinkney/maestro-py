@@ -1,0 +1,29 @@
+# Python bytecode & build artefacts
+__pycache__/
+*.py[cod]
+*$py.class
+build/
+dist/
+*.egg-info/
+
+# Virtual environments & tool caches
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Coverage & test reports
+.coverage
+.coverage.*
+coverage.xml
+pytest-report.xml
+htmlcov/
+
+# Local secrets & runtime state (never commit)
+.env
+.env.*
+!.env.example
+!.env.template
+logs/
+*.bak
+*.tmp
