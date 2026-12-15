@@ -30,6 +30,11 @@
     "owner": "core",
     "reason": "MaestroConfig and context-managed sync-first httpx MaestroClient"
   },
+  "src/maestro/data_model.py": {
+    "role": "package",
+    "owner": "core",
+    "reason": "O(N)-indexed Maestro DataModel parser, schema models, and reference resolver"
+  },
   "src/maestro/exceptions.py": {
     "role": "package",
     "owner": "core",
@@ -65,6 +70,11 @@
     "owner": "core",
     "reason": "Unit tests for MaestroConfig and MaestroClient via httpx.MockTransport"
   },
+  "tests/test_data_model.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Unit tests for DataModel loaders, O(N) indexing, reference resolution, and cycle guard"
+  },
   "tests/test_exceptions.py": {
     "role": "test",
     "owner": "core",
@@ -79,6 +89,11 @@
     "role": "test",
     "owner": "core",
     "reason": "Opt-in live integration tests against a local Maestro instance"
+  },
+  "tests/test_integration_data_model.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Opt-in live integration tests for DataModel.from_workbook against local Maestro"
   },
   "tests/test_models.py": {
     "role": "test",
