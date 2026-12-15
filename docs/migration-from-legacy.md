@@ -28,3 +28,15 @@ documentation stays synchronized with implementation.
 | OAuth2 token handling | `refresh_auth()` fetched OAuth2 token twice (sync + `asyncio.run`) and mutated shared `global_headers` | `OAuth2ClientCredentialsAuth` caches tokens with a `threading.Lock`, clock-injected expiry check, and single automatic retry on `401` | Avoids duplicate token calls, thread races, and stale-token failures. |
 | Global logging | `BaseEnvironment.__init__()` ran `logging.basicConfig(filename="logging.log", filemode="w")` | Namespaced `maestro.*` logger with `NullHandler` + structured UTC JSONL events (`maestro.logging_utils`) | Libraries must not hijack application logging or write stray files to CWD. |
 | Secret redaction | `RequestsError` paths interpolated `environment.global_headers` (containing `Authorization`) into error strings | Passwords, client secrets, bearer tokens, and `Authorization` headers are excluded from `__repr__`, exceptions, and logs | Hard security boundary against accidental credential exposure. |
+
+---
+
+## DataModel & Metadata Assets (`#9`)
+
+| Area | Legacy `RapidResponse` | `maestro-py` | Rationale |
+| :--- | :--- | :--- | :--- |
+| Construction & loaders | Single `DataModel(dir, url, headers, workbook)` constructor; `Environment._configure_data_model()` ignored `data_model_directory`; hardcoded `'KXSHelperREST'` | Explicit classmethods `DataModel.from_package()`, `DataModel.from_directory(path)`, `DataModel.from_workbook(client, workbook=...)` | Clear intent, cross-platform `pathlib.Path` (no Windows `\\` joins), respects custom helper workbook names. |
+| Startup indexing | O(N²) nested scan over `Fields.tab` + linear `Table` list scans; mutable `Table.add_fields()` | O(N) single-pass grouping into immutable `TableSchema` / `ColumnSchema` with O(1) dict lookup by `TableRef` and field name | Fast startup, no cross-namespace table-name collisions, immutable schema safety. |
+| Key & boolean flags | String `'Y'`/`'N'` on `Column.key` and `Table.keyed` | Typed `bool` (`ColumnSchema.is_key`, `TableSchema.is_keyed`) | Eliminates stringly-typed flag checks under `mypy --strict`. |
+| Nested field validation | `_validate_fully_qualified_field_name` could overwrite `isValid = False` back to `True` on a later segment | Strict step-by-step traversal in `get_field()` / `validate_field()` failing loudly on any invalid or non-reference intermediate segment | Eliminates false-positive field validation. |
+| Reference key explosion | Recursive `DataTable.explode_reference_field()` with no cycle guard | `DataModel.explode_reference_field(table, column)` with `visited` set raising `MaestroModelError` on cycles | Prevents `RecursionError` on self-referential tables (e.g. `Part.ReferencePart`). |
