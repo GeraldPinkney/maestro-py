@@ -52,3 +52,15 @@ documentation stays synchronized with implementation.
 | URL encoding | Manual `.replace('&', '%26').replace(' ', '%20')` missed `/`, `#`, `%`, and Unicode | Standard `urllib.parse.quote(name, safe="")` | Safely handles all valid Maestro script names in URL paths. |
 | HTTP lifecycle | Each `Script` created and closed its own `requests.Session` | Borrows the shared context-managed `MaestroClient` | Zero per-resource session churn or `ResourceWarning` leaks. |
 | Return value & state | `execute()` returned `None`; callers read mutable `.console`/`.value` | `execute()` returns immutable `ScriptResult(console, value, status)` and resets prior state before each run | Ergonomic one-shot `run_script()` support and no stale values leaking across runs. |
+
+---
+
+## DataTable Bulk Operations (`#11`)
+
+| Area | Legacy `RapidResponse` | `maestro-py` | Rationale |
+| :--- | :--- | :--- | :--- |
+| Initialization & refresh | `DataTable(env, 'Mfg::Part')` defaulted to `refresh=True` and `sync=True` | `DataTable(client, data_model, 'Mfg::Part')` defaults to `refresh=False` with explicit `table.refresh()` | Prevents surprise network I/O on construction and keeps write operations explicit. |
+| Mutations & writes | `__setitem__`, `__delitem__`, `append()`, `extend()` fired immediate live uploads/deletions when `sync=True` | All row/table mutations stay local; call explicit `table.upload(...)` or `table.delete(rows)` returning `list[BulkOperationResult]` | Eliminates accidental live mutations to Maestro scenarios and enables predictable batching. |
+| Pagination & `finishExport` | `RefreshData_async()` ran `asyncio.run()`, closed its own `AsyncClient` after one call, dropped the last full page when `TotalRows % page_size == 0`, and sent `finishExport=false` on every page | `refresh()` skips `GET` when `TotalRows == 0`, runs non-final pages concurrently via `ThreadPoolExecutor` with `finishExport=false`, and fetches the final page last with `finishExport=true` | Fixes exact-multiple pagination bug, supports repeated `refresh()`, works inside Jupyter/async apps, and closes server export handles cleanly. |
+| Filter syntax | Undocumented string passed straight through | Documented Maestro filter expression syntax using single `=` (e.g. `Name = "PartA"`), not `==` | Matches live Maestro `/integration/V1/bulk/export` parser requirements. |
+| `DataRow.to_dict()` | Returned `{"_data_table": self._data_table, "data": [...], "columns": [...]}` | Returns a clean `{column_name: value}` dict with round-trip `DataRow.from_dict()` | Ergonomic serialization and direct interoperability with pandas/JSON/CSV pipelines. |

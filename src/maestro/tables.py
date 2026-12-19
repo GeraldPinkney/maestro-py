@@ -1,0 +1,520 @@
+"""Kinaxis Maestro DataTable bulk export, upload, and delete operations."""
+
+from __future__ import annotations
+
+import concurrent.futures
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from typing import Any, overload
+
+from maestro.client import MaestroClient
+from maestro.data_model import ColumnSchema, DataModel, TableSchema
+from maestro.exceptions import MaestroDataError
+from maestro.models import BulkOperationResult, ScenarioRef, TableRef, normalize_handle_id
+
+_DATATYPE_PAGE_PENALTY: dict[str, int] = {
+    "String": 90,
+    "Blob": 120,
+    "Note": 120,
+    "DateTime": 75,
+    "Date": 50,
+    "Time": 50,
+    "Money": 45,
+    "Quantity": 45,
+    "QuantitySingle": 45,
+    "Integer": 45,
+    "Boolean": 15,
+    "Enum": 5,
+}
+_DEFAULT_DATATYPE_PENALTY = 50
+
+
+def calc_optimal_page_size(
+    columns: Sequence[ColumnSchema],
+    suggested: int = 500_000,
+    *,
+    minimum: int = 5_000,
+) -> int:
+    """Estimate a safe bulk export/upload page size from column datatypes."""
+    if suggested < 1:
+        raise MaestroDataError(f"suggested page size must be >= 1, got {suggested}")
+    if minimum < 1:
+        raise MaestroDataError(f"minimum page size must be >= 1, got {minimum}")
+    if suggested < minimum:
+        return suggested
+
+    factor = 1000
+    for col in columns:
+        factor -= _DATATYPE_PAGE_PENALTY.get(col.datatype, _DEFAULT_DATATYPE_PENALTY)
+
+    if factor < 1:
+        return minimum
+    return max(minimum, round(suggested * (factor / 1000.0)))
+
+
+class DataRow:
+    """Mutable in-memory row aligned with a :class:`DataTable`'s column schema.
+
+    Mutations stay strictly local and never trigger implicit HTTP requests.
+    """
+
+    def __init__(
+        self,
+        values: Iterable[Any],
+        columns: Sequence[ColumnSchema],
+    ) -> None:
+        cols = tuple(columns)
+        vals = [str(v) for v in values]
+        if len(vals) != len(cols):
+            raise MaestroDataError(
+                f"Row value count ({len(vals)}) does not match column count ({len(cols)})",
+                details={"expected": len(cols), "actual": len(vals)},
+            )
+        self._columns = cols
+        self._values = vals
+        self._col_index = {col.name: idx for idx, col in enumerate(cols)}
+
+    @property
+    def columns(self) -> tuple[ColumnSchema, ...]:
+        return self._columns
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, DataRow):
+            return self._values == other._values and self._columns == other._columns
+        if isinstance(other, list):
+            return self._values == other
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return f"DataRow({self._values!r})"
+
+    @overload
+    def __getitem__(self, key: int) -> str: ...
+
+    @overload
+    def __getitem__(self, key: slice) -> list[str]: ...
+
+    @overload
+    def __getitem__(self, key: str) -> str: ...
+
+    def __getitem__(self, key: int | slice | str) -> str | list[str]:
+        if isinstance(key, str):
+            idx = self._col_index.get(key)
+            if idx is None:
+                raise KeyError(key)
+            return self._values[idx]
+        return self._values[key]
+
+    def __setitem__(self, key: int | str, value: Any) -> None:
+        if isinstance(key, str):
+            idx = self._col_index.get(key)
+            if idx is None:
+                raise KeyError(key)
+            self._values[idx] = str(value)
+        else:
+            self._values[key] = str(value)
+
+    def __getattr__(self, name: str) -> str:
+        idx = self._col_index.get(name)
+        if idx is None:
+            idx = self._col_index.get(name.replace("_", "."))
+        if idx is not None:
+            return self._values[idx]
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def to_list(self) -> list[str]:
+        """Return a shallow copy of the row values as a list of strings."""
+        return list(self._values)
+
+    def to_dict(self) -> dict[str, str]:
+        """Return a ``{column_name: value}`` dictionary."""
+        return {col.name: val for col, val in zip(self._columns, self._values, strict=True)}
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Mapping[str, Any],
+        columns: Sequence[ColumnSchema],
+    ) -> DataRow:
+        """Build a :class:`DataRow` from a mapping containing every column name."""
+        cols = tuple(columns)
+        missing = [col.name for col in cols if col.name not in data]
+        if missing:
+            raise MaestroDataError(
+                f"Row dictionary missing required columns: {missing}",
+                details={"missing": missing},
+            )
+        return cls([data[col.name] for col in cols], cols)
+
+
+class DataTable:
+    """Typed client for Kinaxis Maestro Bulk Export, Upload, and Remove APIs.
+
+    All in-memory mutations stay local until :meth:`upload` or :meth:`delete` is
+    explicitly called.
+    """
+
+    def __init__(
+        self,
+        client: MaestroClient,
+        data_model: DataModel,
+        table: TableRef | str,
+        *,
+        columns: Sequence[str] | None = None,
+        table_filter: str = "",
+        scenario: ScenarioRef | None = None,
+        refresh: bool = False,
+    ) -> None:
+        self._client = client
+        self._data_model = data_model
+        self._schema: TableSchema = data_model.get_table(table)
+        self._scenario: ScenarioRef = scenario or client.default_scenario
+        self._filter = str(table_filter)
+        self._columns = self._resolve_columns(columns)
+
+        self._rows: list[DataRow] = []
+        self._total_row_count = 0
+        self._refresh_count = 0
+
+        if refresh:
+            self.refresh()
+
+    def _resolve_columns(self, requested: Sequence[str] | None) -> tuple[ColumnSchema, ...]:
+        resolved: list[ColumnSchema] = []
+        seen_names: set[str] = set()
+
+        def _append_unique(col: ColumnSchema) -> None:
+            if col.name not in seen_names:
+                seen_names.add(col.name)
+                resolved.append(col)
+
+        if requested is None:
+            for col in self._schema.fields:
+                if col.datatype == "CompoundVector":
+                    continue
+                if col.is_reference and not col.is_key:
+                    continue
+                if col.is_reference and col.is_key:
+                    for exploded in self._data_model.explode_reference_field(self._schema.ref, col):
+                        _append_unique(exploded)
+                else:
+                    _append_unique(col)
+        else:
+            for field_path in requested:
+                col = self._data_model.get_field(self._schema.ref, field_path)
+                if col.datatype == "CompoundVector":
+                    continue
+                if col.is_reference and col.is_key:
+                    for exploded in self._data_model.explode_reference_field(self._schema.ref, col):
+                        _append_unique(exploded)
+                else:
+                    _append_unique(col)
+
+        if not resolved:
+            raise MaestroDataError(f"No exportable columns resolved for table {self._schema.name}")
+        return tuple(resolved)
+
+    @property
+    def client(self) -> MaestroClient:
+        return self._client
+
+    @property
+    def schema(self) -> TableSchema:
+        return self._schema
+
+    @property
+    def ref(self) -> TableRef:
+        return self._schema.ref
+
+    @property
+    def name(self) -> str:
+        return self._schema.name
+
+    @property
+    def columns(self) -> tuple[ColumnSchema, ...]:
+        return self._columns
+
+    @property
+    def scenario(self) -> ScenarioRef:
+        return self._scenario
+
+    @scenario.setter
+    def scenario(self, new_scenario: ScenarioRef) -> None:
+        self._scenario = new_scenario
+
+    @property
+    def table_filter(self) -> str:
+        return self._filter
+
+    @table_filter.setter
+    def table_filter(self, new_filter: str) -> None:
+        self._filter = str(new_filter)
+
+    @property
+    def rows(self) -> tuple[DataRow, ...]:
+        return tuple(self._rows)
+
+    @property
+    def total_row_count(self) -> int:
+        return self._total_row_count
+
+    @property
+    def refresh_count(self) -> int:
+        return self._refresh_count
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def __bool__(self) -> bool:
+        return len(self._rows) > 0
+
+    def __iter__(self) -> Iterator[DataRow]:
+        return iter(self._rows)
+
+    @overload
+    def __getitem__(self, position: int) -> DataRow: ...
+
+    @overload
+    def __getitem__(self, position: slice) -> list[DataRow]: ...
+
+    def __getitem__(self, position: int | slice) -> DataRow | list[DataRow]:
+        return self._rows[position]
+
+    def __setitem__(self, index: int, value: DataRow | Sequence[Any]) -> None:
+        self._rows[index] = self._coerce_row(value)
+
+    def __delitem__(self, index: int) -> None:
+        del self._rows[index]
+        self._total_row_count = len(self._rows)
+
+    def __repr__(self) -> str:
+        col_names = [c.name for c in self._columns]
+        return (
+            f"DataTable(table={self.name!r}, columns={col_names!r}, "
+            f"filter={self._filter!r}, rows={len(self._rows)})"
+        )
+
+    def _coerce_row(self, row: DataRow | Sequence[Any]) -> DataRow:
+        if isinstance(row, DataRow):
+            if row.columns != self._columns:
+                raise MaestroDataError(
+                    f"DataRow columns {[c.name for c in row.columns]} do not match "
+                    f"DataTable columns {[c.name for c in self._columns]}"
+                )
+            return row
+        return DataRow(row, self._columns)
+
+    def append(self, row: DataRow | Sequence[Any]) -> DataRow:
+        """Append a single row in memory (does not upload until :meth:`upload`)."""
+        coerced = self._coerce_row(row)
+        self._rows.append(coerced)
+        self._total_row_count = len(self._rows)
+        return coerced
+
+    def extend(self, rows: Iterable[DataRow | Sequence[Any]]) -> None:
+        """Extend the table with rows in memory (does not upload until :meth:`upload`)."""
+        coerced = [self._coerce_row(r) for r in rows]
+        self._rows.extend(coerced)
+        self._total_row_count = len(self._rows)
+
+    def _qualified_write_fields(self) -> list[str]:
+        table_ns = self._schema.ref.namespace
+        qualified: list[str] = []
+        for col in self._columns:
+            field_ns = col.field_namespace or table_ns
+            if field_ns == table_ns:
+                qualified.append(col.name)
+            else:
+                qualified.append(f"{field_ns}::{col.name}")
+        return qualified
+
+    # --- Bulk Export --------------------------------------------------------------
+
+    def refresh(self, *, page_size: int | None = None) -> list[DataRow]:
+        """Fetch all matching rows via ``POST/GET /integration/V1/bulk/export``."""
+        if page_size is not None and page_size < 1:
+            raise MaestroDataError(f"page_size must be >= 1, got {page_size}")
+
+        init_payload: dict[str, Any] = {
+            "Scenario": self._scenario.to_api_dict(),
+            "Table": self._schema.ref.to_api_dict(),
+            "Fields": [col.name for col in self._columns],
+            "Filter": self._filter,
+        }
+        init_resp = self._client.post_json(self._client.bulk_export_url, json_body=init_payload)
+
+        raw_total = init_resp.get("TotalRows")
+        if isinstance(raw_total, bool) or not isinstance(raw_total, int) or raw_total < 0:
+            raise MaestroDataError(f"Bulk export returned invalid TotalRows: {raw_total!r}")
+
+        self._rows.clear()
+        self._total_row_count = raw_total
+        self._refresh_count += 1
+
+        # Maestro auto-closes the export handle immediately when TotalRows == 0.
+        if raw_total == 0:
+            return []
+
+        raw_export_id = init_resp.get("ExportId")
+        if not isinstance(raw_export_id, str):
+            raise MaestroDataError("Bulk export response missing string 'ExportId'")
+        export_id = normalize_handle_id(raw_export_id)
+
+        effective_page_size = (
+            page_size if page_size is not None else calc_optimal_page_size(self._columns)
+        )
+        offsets = list(range(0, raw_total, effective_page_size))
+
+        def _fetch_page(start_row: int, *, finish_export: bool) -> list[DataRow]:
+            page_resp = self._client.get_json(
+                f"{self._client.bulk_export_url}/{export_id}",
+                params={
+                    "startRow": start_row,
+                    "pageSize": effective_page_size,
+                    "delimiter": "\t",
+                    "finishExport": "true" if finish_export else "false",
+                },
+            )
+            raw_rows = page_resp.get("Rows")
+            if not isinstance(raw_rows, list):
+                raise MaestroDataError(
+                    f"Bulk export page missing 'Rows' list at startRow={start_row}"
+                )
+            parsed: list[DataRow] = []
+            for raw_line in raw_rows:
+                if not isinstance(raw_line, str):
+                    raise MaestroDataError(
+                        f"Expected tab-delimited string row, got {type(raw_line).__name__}"
+                    )
+                values = raw_line.rstrip("\r\n").split("\t")
+                parsed.append(DataRow(values, self._columns))
+            return parsed
+
+        fetched: list[DataRow] = []
+        if len(offsets) == 1:
+            fetched.extend(_fetch_page(offsets[0], finish_export=True))
+        else:
+            # Fetch non-final pages concurrently with finishExport=false, then
+            # fetch the final page strictly last with finishExport=true so the
+            # export handle stays open for all in-flight workers and closes cleanly.
+            leading = offsets[:-1]
+            final_offset = offsets[-1]
+            if len(leading) == 1 or self._client.max_connections == 1:
+                for start in leading:
+                    fetched.extend(_fetch_page(start, finish_export=False))
+            else:
+                workers = max(1, min(self._client.max_connections, len(leading)))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                    for page_rows in pool.map(
+                        lambda s: _fetch_page(s, finish_export=False),
+                        leading,
+                    ):
+                        fetched.extend(page_rows)
+            fetched.extend(_fetch_page(final_offset, finish_export=True))
+
+        self._rows = fetched
+        return list(self._rows)
+
+    # --- Bulk Upload & Remove -----------------------------------------------------
+
+    def upload(
+        self,
+        rows: Sequence[DataRow | Sequence[Any]] | None = None,
+        *,
+        batch_size: int | None = None,
+        max_error_rows: int = 0,
+    ) -> list[BulkOperationResult]:
+        """Explicitly upload rows to Maestro via ``/integration/V1/bulk/upload``."""
+        target_rows = self._rows if rows is None else [self._coerce_row(r) for r in rows]
+        if not target_rows:
+            return []
+        return self._execute_bulk_write(
+            rows=target_rows,
+            endpoint_url=self._client.bulk_upload_url,
+            handle_key="UploadId",
+            operation_name="upload",
+            batch_size=batch_size,
+            max_error_rows=max_error_rows,
+        )
+
+    def delete(
+        self,
+        rows: Sequence[DataRow | Sequence[Any]],
+        *,
+        batch_size: int | None = None,
+        max_error_rows: int = 0,
+    ) -> list[BulkOperationResult]:
+        """Explicitly delete specified rows via ``/integration/V1/bulk/remove``."""
+        target_rows = [self._coerce_row(r) for r in rows]
+        if not target_rows:
+            return []
+        return self._execute_bulk_write(
+            rows=target_rows,
+            endpoint_url=self._client.bulk_remove_url,
+            handle_key="RemovalId",
+            operation_name="delete",
+            batch_size=batch_size,
+            max_error_rows=max_error_rows,
+        )
+
+    def _execute_bulk_write(
+        self,
+        *,
+        rows: Sequence[DataRow],
+        endpoint_url: str,
+        handle_key: str,
+        operation_name: str,
+        batch_size: int | None,
+        max_error_rows: int,
+    ) -> list[BulkOperationResult]:
+        if batch_size is not None and batch_size < 1:
+            raise MaestroDataError(f"batch_size must be >= 1, got {batch_size}")
+        if max_error_rows < 0:
+            raise MaestroDataError(f"max_error_rows must be >= 0, got {max_error_rows}")
+
+        effective_batch = (
+            batch_size
+            if batch_size is not None
+            else calc_optimal_page_size(self._columns, suggested=100_000)
+        )
+        qualified_fields = self._qualified_write_fields()
+        results: list[BulkOperationResult] = []
+
+        for start in range(0, len(rows), effective_batch):
+            chunk = rows[start : start + effective_batch]
+            create_payload: dict[str, Any] = {
+                "Scenario": self._scenario.to_api_dict(),
+                "Table": self._schema.ref.to_api_dict(),
+                "Fields": qualified_fields,
+                "Rows": [{"Values": row.to_list()} for row in chunk],
+            }
+            create_resp = self._client.post_json(endpoint_url, json_body=create_payload)
+            raw_handle = create_resp.get(handle_key)
+            if not isinstance(raw_handle, str):
+                raise MaestroDataError(
+                    f"Bulk {operation_name} response missing string {handle_key!r}"
+                )
+            handle_id = normalize_handle_id(raw_handle)
+
+            complete_resp = self._client.post_json(f"{endpoint_url}/{handle_id}/complete")
+            op_result = BulkOperationResult.from_api_dict(complete_resp)
+            if op_result.status == "Failure":
+                raise MaestroDataError(
+                    f"Bulk {operation_name} on {self.name} reported Status='Failure' "
+                    f"(error_rows={op_result.errors})",
+                    details={"status": op_result.status, "errors": op_result.errors},
+                )
+            if op_result.errors > max_error_rows:
+                raise MaestroDataError(
+                    f"Bulk {operation_name} on {self.name} had {op_result.errors} error row(s) "
+                    f"(max_error_rows={max_error_rows})",
+                    details={"status": op_result.status, "errors": op_result.errors},
+                )
+            results.append(op_result)
+
+        return results

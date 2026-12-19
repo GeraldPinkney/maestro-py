@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Packaged Maestro metadata assets (`src/maestro/data/`) and O(N)-indexed `DataModel` parser with `from_package()`, `from_directory()`, `from_workbook()`, nested reference resolution, and cycle-safe key explosion (`src/maestro/data_model.py`).
 - Kinaxis Maestro `Script` execution resource and `run_script()` helper with full path URL encoding and fail-loud `MaestroScriptError` handling (`src/maestro/scripts.py`).
 - Column-ID workbook mapping, `TableSchema.has_keys`, bounded concurrent pagination in `DataModel.from_workbook()`, and `DataModel.to_directory()` local TSV snapshot export (`src/maestro/data_model.py`).
+- `DataTable`, `DataRow`, and `calc_optimal_page_size()` for Maestro bulk export (with bounded concurrent pagination, `TotalRows == 0` guard, and `finishExport=true` cleanup) and explicit batched bulk upload/delete (`src/maestro/tables.py`).
 
 ### Fixed
 - Redact sensitive query parameters in `MaestroClient` structured logs and `MaestroAuthError` messages via `redact_url()`.
