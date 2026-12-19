@@ -27,3 +27,6 @@ htmlcov/
 logs/
 *.bak
 *.tmp
+
+# Large vendor reference PDFs (keep extracted .txt tracked)
+docs/reference/*.pdf
