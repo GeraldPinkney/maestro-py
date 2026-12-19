@@ -55,6 +55,11 @@
     "owner": "core",
     "reason": "Kinaxis Maestro Script execution resource and run_script helper"
   },
+  "src/maestro/tables.py": {
+    "role": "package",
+    "owner": "core",
+    "reason": "DataTable and DataRow for Maestro bulk export, upload, and delete"
+  },
   "tests/conftest.py": {
     "role": "test",
     "owner": "core",
@@ -105,6 +110,11 @@
     "owner": "core",
     "reason": "Opt-in live integration tests for Maestro Script execution against local Maestro"
   },
+  "tests/test_integration_tables.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Opt-in live integration tests for DataTable bulk export against local Maestro"
+  },
   "tests/test_models.py": {
     "role": "test",
     "owner": "core",
@@ -124,5 +134,10 @@
     "role": "test",
     "owner": "core",
     "reason": "Fresh-interpreter import smoke tests and starter package unit tests"
+  },
+  "tests/test_tables.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Unit tests for DataTable, DataRow, pagination, and bulk write batching"
   }
 }
