@@ -503,18 +503,38 @@ class DataTable:
 
             complete_resp = self._client.post_json(f"{endpoint_url}/{handle_id}/complete")
             op_result = BulkOperationResult.from_api_dict(complete_resp)
+            row_errors = _extract_bulk_errors(complete_resp)
+            error_suffix = f": {row_errors[:5]}" if row_errors else ""
             if op_result.status == "Failure":
                 raise MaestroDataError(
                     f"Bulk {operation_name} on {self.name} reported Status='Failure' "
-                    f"(error_rows={op_result.errors})",
-                    details={"status": op_result.status, "errors": op_result.errors},
+                    f"(error_rows={op_result.errors}){error_suffix}",
+                    details={
+                        "status": op_result.status,
+                        "errors": op_result.errors,
+                        "row_errors": row_errors,
+                    },
                 )
             if op_result.errors > max_error_rows:
                 raise MaestroDataError(
                     f"Bulk {operation_name} on {self.name} had {op_result.errors} error row(s) "
-                    f"(max_error_rows={max_error_rows})",
-                    details={"status": op_result.status, "errors": op_result.errors},
+                    f"(max_error_rows={max_error_rows}){error_suffix}",
+                    details={
+                        "status": op_result.status,
+                        "errors": op_result.errors,
+                        "row_errors": row_errors,
+                    },
                 )
             results.append(op_result)
 
         return results
+
+
+def _extract_bulk_errors(complete_resp: Mapping[str, Any]) -> list[Any]:
+    """Extract row-level ``Errors`` from a bulk ``/complete`` JSON payload."""
+    inner = complete_resp.get("Results")
+    container = inner if isinstance(inner, Mapping) else complete_resp
+    raw_errors = container.get("Errors")
+    if isinstance(raw_errors, list):
+        return list(raw_errors)
+    return []

@@ -19,7 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DataTable`, `DataRow`, and `calc_optimal_page_size()` for Maestro bulk export (with bounded concurrent pagination, `TotalRows == 0` guard, and `finishExport=true` cleanup) and explicit batched bulk upload/delete (`src/maestro/tables.py`).
 - `Workbook`, `Worksheet`, `WorksheetColumn`, `WorksheetRow`, and `Cell` aligned with Chapters 18–19 of the Maestro Web Services Guide (`workbookScope`, `outputFormat`, `FilterExpression`, `PreserveDataOrigin`, `DELETE /worksheet/{id}` cancellation, sequential per-`queryId` paging, and parallel multi-worksheet refresh) (`src/maestro/workbooks.py`).
 - Extracted searchable Maestro Web Services Guide reference text at `docs/reference/RR_Web.txt` (with `docs/reference/*.pdf` git-ignored).
+- Scenario-scoped live read-write-delete integration tests (`live_write_scenario` fixture hard-blocking `Enterprise Data`), live `Worksheet.cancel_query()` verification, and `>= 90%` per-module branch coverage across all `src/maestro/` modules.
 
 ### Fixed
+- Use official `workbookScope` query parameter in `DataModel.from_workbook()` (Web Services Guide p.234).
+- Surface row-level Maestro `Results.Errors` entries in `MaestroDataError` on failed `DataTable.upload()` / `DataTable.delete()` calls.
 - Redact sensitive query parameters in `MaestroClient` structured logs and `MaestroAuthError` messages via `redact_url()`.
 - Surface concise Maestro JSON `Message`/`Errors` diagnostics in `MaestroHTTPError` and `MaestroAuthError` (`status_code` and truncated `response_excerpt`).

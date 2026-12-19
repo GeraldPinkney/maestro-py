@@ -769,7 +769,7 @@ def _fetch_helper_worksheet_rows(
             params={
                 "queryId": query_id,
                 "workbookName": workbook.name,
-                "Scope": workbook.scope,
+                "workbookScope": workbook.scope,
                 "worksheetName": worksheet_name,
                 "startRow": start_row,
                 "pageSize": page_size,

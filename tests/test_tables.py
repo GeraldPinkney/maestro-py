@@ -356,3 +356,140 @@ def test_datatable_upload_and_delete_fail_loudly_on_failure_or_excess_errors(
         dt = DataTable(client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
         with pytest.raises(MaestroDataError, match="Failure"):
             dt.delete([["P1", "S1"]])
+
+
+def test_datatable_nested_reference_inputs_on_packaged_independent_demand() -> None:
+    """Parity with legacy DataTableTests: nested reference column paths explode cleanly."""
+    dm = DataModel.from_package()
+    with _make_client(lambda _req: httpx.Response(200, json={})) as client:
+        cols = [
+            "Order.Id",
+            "Order.Site",
+            "Order.Type.ControlSet.Value",
+            "Order.Type",
+            "Line",
+            "Part.Name",
+            "Part.Site",
+            "DueDate",
+            "Quantity",
+        ]
+        dt = DataTable(client, dm, "Mfg::IndependentDemand", columns=cols)
+        col_names = [c.name for c in dt.columns]
+        assert "Order.Id" in col_names
+        assert "Order.Site.Value" in col_names
+        assert "Order.Type.ControlSet.Value" in col_names
+        assert "Order.Type.Value" in col_names
+        assert "Part.Site.Value" in col_names
+        assert "DueDate" in col_names
+        assert "Quantity" in col_names
+
+
+def test_datatable_and_datarow_helpers_slicing_validation_and_error_guards(
+    tmp_path: pathlib.Path,
+) -> None:
+    dm = _make_data_model(tmp_path)
+    cols = (
+        ColumnSchema(name="Name", datatype="String", is_key=True, field_namespace="Mfg"),
+        ColumnSchema(name="Site.Value", datatype="String", is_key=True, field_namespace="Mfg"),
+    )
+    row = DataRow(["P1", "S1"], cols)
+    assert row[0:2] == ["P1", "S1"]
+    assert row == ["P1", "S1"]
+    assert (row == 123) is False
+    assert "P1" in repr(row)
+    assert json.loads(json.dumps(row.to_dict())) == {"Name": "P1", "Site.Value": "S1"}
+    with pytest.raises(KeyError):
+        row["Missing"] = "x"
+
+    with pytest.raises(MaestroDataError):
+        calc_optimal_page_size(cols, suggested=10, minimum=0)
+
+    def refresh_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, json={"ExportId": "#qe1", "TotalRows": 2})
+        start = int(request.url.params["startRow"])
+        size = int(request.url.params["pageSize"])
+        all_rows = ["P1\tS1", "P2\tS1"]
+        return httpx.Response(200, json={"Rows": all_rows[start : start + size]})
+
+    with _make_client(refresh_handler, max_connections=1) as client:
+        dt = DataTable(client, dm, "Mfg::Part", columns=["Name", "Site.Value"], refresh=True)
+        assert dt.client is client
+        assert dt.schema.ref.qualified_name == "Mfg::Part"
+        assert dt.ref.qualified_name == "Mfg::Part"
+        assert len(dt.rows) == 2
+        assert len(dt[0:1]) == 1
+        assert "Mfg::Part" in repr(dt)
+
+        dt.scenario = ScenarioRef("Integration", "Public")
+        assert dt.scenario == ScenarioRef("Integration", "Public")
+        dt.table_filter = 'Name = "P1"'
+        assert dt.table_filter == 'Name = "P1"'
+
+        # Sequential leading-page path when max_connections=1 and >1 pages
+        assert len(dt.refresh(page_size=1)) == 2
+
+        # Mismatched DataRow columns rejected
+        other_row = DataRow(["X"], (cols[0],))
+        with pytest.raises(MaestroDataError, match="do not match"):
+            dt.append(other_row)
+
+        # Invalid arguments fail loudly
+        with pytest.raises(MaestroDataError):
+            dt.refresh(page_size=0)
+        with pytest.raises(MaestroDataError):
+            dt.upload([["P1", "S1"]], batch_size=0)
+        with pytest.raises(MaestroDataError):
+            dt.upload([["P1", "S1"]], max_error_rows=-1)
+
+        # CompoundVector-only selection leaves zero exportable columns
+        with pytest.raises(MaestroDataError, match="No exportable columns"):
+            DataTable(client, dm, "Mfg::Part", columns=["VecField"])
+
+    # Malformed export & upload responses fail loudly
+    for bad_resp in (
+        {"TotalRows": -1},
+        {"TotalRows": 1},
+    ):
+        with _make_client(lambda _req, r=bad_resp: httpx.Response(200, json=r)) as bad_client:
+            dt_bad = DataTable(bad_client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+            with pytest.raises(MaestroDataError):
+                dt_bad.refresh()
+
+    def bad_page_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, json={"ExportId": "#q1", "TotalRows": 1})
+        return httpx.Response(200, json={"Rows": [123]})
+
+    with _make_client(bad_page_handler) as bad_page_client:
+        dt_bp = DataTable(bad_page_client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+        with pytest.raises(MaestroDataError, match="tab-delimited"):
+            dt_bp.refresh()
+
+    with _make_client(lambda _req: httpx.Response(200, json={})) as bad_up_client:
+        dt_up = DataTable(bad_up_client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+        with pytest.raises(MaestroDataError, match="UploadId"):
+            dt_up.upload([["P1", "S1"]])
+
+    # Bulk /complete Errors details are surfaced in MaestroDataError
+    def err_detail_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/complete"):
+            return httpx.Response(
+                200,
+                json={
+                    "Results": {
+                        "Status": "Failure",
+                        "ErrorRowCount": 1,
+                        "Errors": [{"Row": 0, "Column": -1, "Message": "Missing ref BuyerCode"}],
+                    }
+                },
+            )
+        return httpx.Response(200, json={"UploadId": "#qu_err"})
+
+    with _make_client(err_detail_handler) as err_client:
+        dt_err = DataTable(err_client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+        with pytest.raises(MaestroDataError, match="Missing ref BuyerCode") as exc_info:
+            dt_err.upload([["P1", "S1"]])
+        assert exc_info.value.details["row_errors"] == [
+            {"Row": 0, "Column": -1, "Message": "Missing ref BuyerCode"}
+        ]

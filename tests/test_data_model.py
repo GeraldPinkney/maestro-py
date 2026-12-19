@@ -180,7 +180,7 @@ def test_from_workbook_supports_custom_name_pagination_and_excludes_system() -> 
         assert request.method == "GET"
         params = dict(request.url.params)
         assert params["workbookName"] == "CustomHelperWbk"
-        assert params["Scope"] == "Public"
+        assert params["workbookScope"] == "Public"
         start = int(params["startRow"])
 
         if params["worksheetName"] == "DataModel_Tables":
@@ -404,3 +404,85 @@ def test_from_workbook_raises_model_error_on_malformed_responses(
         pytest.raises(MaestroModelError),
     ):
         DataModel.from_workbook(client)
+
+
+def test_explode_reference_field_deep_five_column_forecast_detail() -> None:
+    """Parity with legacy DataTableTests.test_data_table_explode_col_multi_key."""
+    dm = DataModel.from_package()
+    fd = dm.get_table("Mfg::ForecastDetail")
+    header_col = fd.get_field("Header")
+    exploded = dm.explode_reference_field("Mfg::ForecastDetail", header_col)
+    names = [c.name for c in exploded]
+    assert names == [
+        "Header.Category.Value",
+        "Header.PartCustomer.Customer.Id",
+        "Header.PartCustomer.Customer.Site.Value",
+        "Header.PartCustomer.Part.Name",
+        "Header.PartCustomer.Part.Site.Value",
+    ]
+    assert all(c.is_key for c in exploded)
+
+
+def test_from_workbook_single_connection_fallback_and_missing_column_ids() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            payload = json.loads(request.read().decode("utf-8"))
+            ws_name = payload["WorkbookParameters"]["WorksheetNames"][0]
+            cols = (
+                [{"Id": "Name"}, {"Id": "Namespace"}, {"Id": "Type"}]
+                if ws_name == "DataModel_Tables"
+                else [
+                    {"Id": "Table"},
+                    {"Id": "Namespace"},
+                    {"Id": "Name"},
+                    {"Id": "Type"},
+                    {"Id": "IsKey"},
+                ]
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "Worksheets": [
+                        {
+                            "Name": ws_name,
+                            "QueryHandle": {"QueryID": f"#q_{ws_name}"},
+                            "TotalRowCount": 1 if ws_name == "DataModel_Tables" else 0,
+                            "Columns": cols,
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"Rows": [{"Values": ["Part", "Mfg", "Input"]}]})
+
+    cfg = MaestroConfig(
+        base_url="https://maestro.example.com",
+        auth=BasicAuth("u", "p"),
+        max_connections=1,
+    )
+    with MaestroClient(cfg, transport=httpx.MockTransport(handler)) as client:
+        dm = DataModel.from_workbook(client)
+    assert "Mfg::Part" in dm
+
+    # Missing required column ID fails loudly
+    def bad_cols_handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.read().decode("utf-8"))
+        ws_name = payload["WorkbookParameters"]["WorksheetNames"][0]
+        return httpx.Response(
+            200,
+            json={
+                "Worksheets": [
+                    {
+                        "Name": ws_name,
+                        "QueryHandle": {"QueryID": f"#q_{ws_name}"},
+                        "TotalRowCount": 0,
+                        "Columns": [{"Id": "OnlyOne"}],
+                    }
+                ]
+            },
+        )
+
+    with (
+        MaestroClient(cfg, transport=httpx.MockTransport(bad_cols_handler)) as client2,
+        pytest.raises(MaestroModelError, match="missing required column IDs"),
+    ):
+        DataModel.from_workbook(client2)
