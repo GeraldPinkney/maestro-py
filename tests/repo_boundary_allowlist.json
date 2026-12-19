@@ -60,6 +60,11 @@
     "owner": "core",
     "reason": "DataTable and DataRow for Maestro bulk export, upload, and delete"
   },
+  "src/maestro/workbooks.py": {
+    "role": "package",
+    "owner": "core",
+    "reason": "Workbook, Worksheet, WorksheetColumn, WorksheetRow, and Cell REST client"
+  },
   "tests/conftest.py": {
     "role": "test",
     "owner": "core",
@@ -115,6 +120,11 @@
     "owner": "core",
     "reason": "Opt-in live integration tests for DataTable bulk export against local Maestro"
   },
+  "tests/test_integration_workbooks.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Opt-in live integration tests for Workbook and Worksheet refresh against local Maestro"
+  },
   "tests/test_models.py": {
     "role": "test",
     "owner": "core",
@@ -139,5 +149,10 @@
     "role": "test",
     "owner": "core",
     "reason": "Unit tests for DataTable, DataRow, pagination, and bulk write batching"
+  },
+  "tests/test_workbooks.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Unit tests for Workbook, Worksheet, WorksheetRow, and Cell via httpx.MockTransport"
   }
 }

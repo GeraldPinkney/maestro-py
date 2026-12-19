@@ -207,6 +207,7 @@ class WorksheetImportResult:
     error_count: int = 0
     unchanged: int = 0
     errors: tuple[dict[str, Any], ...] = ()
+    worksheet_name: str | None = None
 
     @classmethod
     def from_api_dict(cls, data: Mapping[str, Any]) -> WorksheetImportResult:
@@ -217,7 +218,22 @@ class WorksheetImportResult:
         if not isinstance(worksheets, list) or not worksheets:
             raise MaestroDataError("Worksheet import response missing non-empty 'Worksheets' list")
         ws = _require_mapping(worksheets[0], context="Worksheets[0]")
-        status = _require_non_empty_str(ws.get("Status"), field_name="Status")
+
+        error_count = _optional_int(ws, "ErrorRowCount")
+        raw_status = ws.get("Status")
+        if raw_status is not None:
+            status = _require_non_empty_str(raw_status, field_name="Status")
+        else:
+            status = "Success" if success and error_count == 0 else "Failure"
+
+        raw_ws_name = ws.get("WorksheetName")
+        worksheet_name = raw_ws_name if isinstance(raw_ws_name, str) and raw_ws_name else None
+
+        deleted = (
+            _optional_int(ws, "DeletedRowCount")
+            if "DeletedRowCount" in ws
+            else _optional_int(ws, "DeleteRowCount")
+        )
 
         raw_errors = ws.get("Errors")
         parsed_errors: list[dict[str, Any]] = []
@@ -236,10 +252,11 @@ class WorksheetImportResult:
             imported=_optional_int(ws, "ImportedRowCount"),
             inserted=_optional_int(ws, "InsertedRowCount"),
             modified=_optional_int(ws, "ModifiedRowCount"),
-            deleted=_optional_int(ws, "DeleteRowCount"),
-            error_count=_optional_int(ws, "ErrorRowCount"),
+            deleted=deleted,
+            error_count=error_count,
             unchanged=_optional_int(ws, "UnchangedRowCount"),
             errors=tuple(parsed_errors),
+            worksheet_name=worksheet_name,
         )
 
 

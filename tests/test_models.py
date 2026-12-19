@@ -188,6 +188,27 @@ def test_worksheet_import_result_handles_errors_and_rejects_malformed_payloads()
     assert result.error_count == 1
     assert result.errors == ({"Code": "E1", "Message": "Bad date"},)
 
+    # Official Maestro Web Services Guide (p.276) uses DeletedRowCount and omits Status
+    official_payload = {
+        "Success": True,
+        "Worksheets": [
+            {
+                "WorksheetName": "Orders by Week",
+                "ImportedRowCount": 3,
+                "InsertedRowCount": 1,
+                "ModifiedRowCount": 1,
+                "DeletedRowCount": 1,
+                "ErrorRowCount": 0,
+                "Errors": [],
+            }
+        ],
+    }
+    official = WorksheetImportResult.from_api_dict(official_payload)
+    assert official.success is True
+    assert official.status == "Success"
+    assert official.deleted == 1
+    assert official.worksheet_name == "Orders by Week"
+
     with pytest.raises(MaestroDataError):
         WorksheetImportResult.from_api_dict({"Worksheets": []})
     with pytest.raises(MaestroDataError):
