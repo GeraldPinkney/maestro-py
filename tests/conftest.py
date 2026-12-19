@@ -11,6 +11,7 @@ import pytest
 
 from maestro.client import MaestroClient, MaestroConfig
 from maestro.exceptions import MaestroConfigError
+from maestro.models import ScenarioRef, Scope
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -60,6 +61,43 @@ def live_maestro_client(live_maestro_config: MaestroConfig) -> Iterator[MaestroC
     """Yield a context-managed MaestroClient connected to the configured live instance."""
     with MaestroClient(live_maestro_config) as client:
         yield client
+
+
+def resolve_live_write_scenario(environ: dict[str, str]) -> ScenarioRef | None:
+    """Return a validated non-Enterprise test scenario when live writes are enabled.
+
+    Returns ``None`` when ``MAESTRO_ALLOW_LIVE_WRITES`` is not enabled.
+    Raises ``ValueError`` if the configured scenario targets ``Enterprise Data``.
+    """
+    raw_allow = environ.get("MAESTRO_ALLOW_LIVE_WRITES", "").strip().lower()
+    if raw_allow not in {"1", "true", "yes", "on"}:
+        return None
+    name = environ.get("MAESTRO_TEST_SCENARIO", "Integration").strip() or "Integration"
+    if name.lower() == "enterprise data":
+        raise ValueError(
+            "Refusing live write integration tests against 'Enterprise Data'; "
+            "configure a non-production MAESTRO_TEST_SCENARIO (e.g. 'Integration')."
+        )
+    raw_scope = environ.get("MAESTRO_TEST_SCENARIO_SCOPE", "Public").strip() or "Public"
+    scope: Scope = "Private" if raw_scope == "Private" else "Public"
+    return ScenarioRef(name=name, scope=scope)
+
+
+@pytest.fixture
+def live_write_scenario() -> ScenarioRef:
+    """Return a validated non-Enterprise ScenarioRef for opt-in live write tests."""
+    merged = _read_dotenv(ROOT / ".env")
+    merged.update(os.environ)
+    try:
+        scenario = resolve_live_write_scenario(merged)
+    except ValueError as exc:
+        pytest.fail(str(exc))
+    if scenario is None:
+        pytest.skip(
+            "Set MAESTRO_ALLOW_LIVE_WRITES=1 (with non-Enterprise MAESTRO_TEST_SCENARIO) "
+            "to run live write/delete integration tests"
+        )
+    return scenario
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

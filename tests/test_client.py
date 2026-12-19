@@ -278,3 +278,24 @@ def test_config_from_env_rejects_malformed_numeric_and_bool_values(
     base_env.update(env_override)
     with pytest.raises(MaestroConfigError, match=expected_key):
         MaestroConfig.from_env(base_env)
+
+
+def test_live_write_scenario_guard_blocks_enterprise_data() -> None:
+    from conftest import resolve_live_write_scenario
+
+    assert resolve_live_write_scenario({}) is None
+    assert resolve_live_write_scenario({"MAESTRO_ALLOW_LIVE_WRITES": "false"}) is None
+
+    integration = resolve_live_write_scenario(
+        {"MAESTRO_ALLOW_LIVE_WRITES": "1", "MAESTRO_TEST_SCENARIO": "Integration"}
+    )
+    assert integration == ScenarioRef("Integration", "Public")
+
+    with pytest.raises(ValueError, match="Enterprise Data"):
+        resolve_live_write_scenario(
+            {"MAESTRO_ALLOW_LIVE_WRITES": "true", "MAESTRO_TEST_SCENARIO": "Enterprise Data"}
+        )
+    with pytest.raises(ValueError, match="Enterprise Data"):
+        resolve_live_write_scenario(
+            {"MAESTRO_ALLOW_LIVE_WRITES": "1", "MAESTRO_TEST_SCENARIO": "  enterprise data  "}
+        )

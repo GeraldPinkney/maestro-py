@@ -351,3 +351,153 @@ def test_workbook_explicit_and_script_discovery_parallel_refresh_and_propagation
         assert all(ws.scenario == new_scenario for ws in wb)
         assert all(ws.site_group == "EMEA" for ws in wb)
         assert all(ws.filter_ref == FilterRef("Top Parts", "Public") for ws in wb)
+
+
+def test_worksheet_and_workbook_local_mutations_properties_and_error_guards() -> None:
+    # Cell non-date formatted_value and repr
+    num_cell = Cell("42", "Quantity", "Qty", "Quantity", True)
+    assert num_cell.formatted_value() == "42"
+    assert "Cell(" in repr(num_cell)
+    with pytest.raises(MaestroDataError):
+        WorksheetColumn.from_api_dict({})
+
+    col = WorksheetColumn.from_api_dict(
+        {"Id": "Part", "Header": "Part", "DataType": "String", "IsEditable": True}
+    )
+    row = WorksheetRow(["P1"], (col,))
+    assert row[0:1] == ["P1"]
+    assert row == ["P1"]
+    assert (row == 999) is False
+    assert "P1" in repr(row)
+    row[0] = "P2"
+    assert row[0] == "P2"
+    with pytest.raises(KeyError):
+        row["NoSuch"] = "x"
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and str(request.url).endswith("/integration/V1/data/workbook"):
+            return httpx.Response(
+                200,
+                json={
+                    "Worksheets": [
+                        {
+                            "Name": "SheetA",
+                            "QueryHandle": {"QueryID": "#qa1"},
+                            "TotalRowCount": 2,
+                            "Columns": [
+                                {
+                                    "Id": "Part",
+                                    "Header": "Part",
+                                    "DataType": "String",
+                                    "IsEditable": True,
+                                }
+                            ],
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"Rows": [{"Values": ["P1"]}, {"Values": ["P2"]}]})
+
+    with _make_client(ok_handler, max_connections=1) as client:
+        with pytest.raises(MaestroDataError):
+            Worksheet(client, "Wbk", "")
+
+        ws_unloaded = Worksheet(client, "Wbk", "SheetA")
+        assert bool(ws_unloaded) is False
+        with pytest.raises(MaestroDataError, match="no column schema"):
+            ws_unloaded.append(["P1"])
+
+        ws = Worksheet(client, "Wbk", "SheetA", refresh=True)
+        assert ws.client is client
+        assert ws.workbook.name == "Wbk"
+        assert ws.total_row_count == 2
+        assert bool(ws) is True
+        assert len(ws.rows) == 2
+        assert len(ws[0:1]) == 1
+        assert "SheetA" in repr(ws)
+
+        ws.filter_expression = 'Part = "P1"'
+        assert ws.filter_expression == 'Part = "P1"'
+        ws.variable_values = {"k": "v"}
+        assert ws.variable_values == {"k": "v"}
+
+        ws.append(["P3"])
+        ws.extend([["P4"]])
+        ws[0] = ["P1_edit"]
+        del ws[1]
+        assert [r.Part for r in ws] == ["P1_edit", "P3", "P4"]
+
+        other_col = WorksheetColumn("Other", "Other", "String", True)
+        with pytest.raises(MaestroDataError, match="do not match"):
+            ws.append(WorksheetRow(["X"], (other_col,)))
+
+        with pytest.raises(MaestroDataError):
+            ws.refresh(page_size=0)
+        with pytest.raises(MaestroDataError):
+            ws.upload([["P1"]], chunk_size=0)
+        with pytest.raises(MaestroDataError):
+            ws.upload([["P1"]], max_error_rows=-1)
+        with pytest.raises(MaestroDataError, match="does not match"):
+            ws.upload([["P1", "ExtraCol"]])
+
+        # Single-worksheet Workbook path & container protocol
+        wb = Workbook(client, "Wbk", worksheet_names=["SheetA"], refresh=True)
+        assert wb.workbook.name == "Wbk"
+        assert wb.name == "Wbk"
+        assert len(wb.worksheets) == 1
+        assert "SheetA" in wb
+        assert wb[0] in wb
+        assert "Wbk" in repr(wb)
+        with pytest.raises(KeyError):
+            _ = wb["Missing"]
+        with pytest.raises(AttributeError):
+            _ = wb.Missing
+        with pytest.raises(MaestroConfigError):
+            Workbook(client, "Wbk", worksheet_names=[])
+
+    # Malformed workbook init & page responses
+    for bad_body in (
+        {},
+        {"Worksheets": [{"Name": "Other"}]},
+        {"Worksheets": [{"Name": "SheetA", "TotalRowCount": -1}]},
+        {"Worksheets": [{"Name": "SheetA", "TotalRowCount": 1}]},
+    ):
+        with _make_client(lambda _req, b=bad_body: httpx.Response(200, json=b)) as c_bad:
+            ws_bad = Worksheet(c_bad, "Wbk", "SheetA")
+            with pytest.raises(MaestroDataError):
+                ws_bad.refresh()
+
+    # Upload max_error_rows exceeded
+    def partial_upload(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "Success": True,
+                "Worksheets": [{"WorksheetName": "SheetA", "ErrorRowCount": 2}],
+            },
+        )
+
+    with _make_client(partial_upload) as c_part:
+        ws_part = Worksheet(c_part, "Wbk", "SheetA")
+        with pytest.raises(MaestroDataError, match="error row"):
+            ws_part.upload([["P1"]], max_error_rows=1)
+
+    # Helper script empty / invalid JSON discovery errors
+    with (
+        _make_client(
+            lambda _req: httpx.Response(200, json={"Console": "", "Value": ""}),
+            worksheets_script="GP.GetWorkbook.Worksheets",
+        ) as c_empty,
+        pytest.raises(MaestroDataError, match="no worksheet names"),
+    ):
+        Workbook(c_empty, "Wbk")
+
+    with (
+        _make_client(
+            lambda _req: httpx.Response(200, json={"Console": "", "Value": "{not-valid-json"}),
+            worksheets_script="GP.GetWorkbook.Worksheets",
+            variables_script="GP.GetWorkbook.Variables",
+        ) as c_bad_var,
+        pytest.raises(MaestroDataError, match="invalid variable JSON"),
+    ):
+        Workbook(c_bad_var, "Wbk")
