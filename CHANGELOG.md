@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Extracted searchable Maestro Web Services Guide reference text at `docs/reference/RR_Web.txt` (with `docs/reference/*.pdf` git-ignored).
 - Scenario-scoped live read-write-delete integration tests (`live_write_scenario` fixture hard-blocking `Enterprise Data`), live `Worksheet.cancel_query()` verification, and `>= 90%` per-module branch coverage across all `src/maestro/` modules.
 - Curated top-level public API facade via `__all__` in `src/maestro/__init__.py` (zero import side effects), offline `maestro-py model tables` / `maestro-py model describe` CLI diagnostics (`src/maestro/cli.py`, `tests/test_cli.py`), and complete `README.md` quickstart and migration documentation.
+- Hardened CI and opt-in integration harness verification: placeholder-only `.env.example` contract test, offline integration skip/dotenv tests, branch-coverage reporting in GitHub Actions step summaries, and 100% branch coverage on `src/maestro/exceptions.py`.
 
 ### Fixed
 - Use official `workbookScope` query parameter in `DataModel.from_workbook()` (Web Services Guide p.234).

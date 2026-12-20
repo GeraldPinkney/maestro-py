@@ -189,3 +189,38 @@ def test_auth_error_preserves_status_code_and_excerpt() -> None:
     assert err.response_excerpt == "User lacks WebService role"
     assert "Authentication failed" in str(err)
     assert "User lacks WebService role" in str(err)
+
+
+def test_http_error_summary_edge_cases_and_url_without_method() -> None:
+    # 1. URL set without HTTP method still formats and redacts query secrets
+    url_only = MaestroHTTPError(
+        "Request failed",
+        url="https://maestro.example.com/api?token=supersecret&page=1",
+    )
+    assert "supersecret" not in str(url_only)
+    assert "REDACTED" in str(url_only)
+    assert "(https://maestro.example.com/api?" in str(url_only)
+
+    # 2. Long JSON Message + Errors summary is truncated with ellipsis
+    long_msg = "M" * 400
+    long_json_err = MaestroHTTPError(
+        "HTTP 400",
+        status_code=400,
+        response_excerpt=f'{{"Message": "{long_msg}", "Errors": {{"field": "bad"}}}}',
+    )
+    assert "..." in str(long_json_err)
+
+    # 3. JSON dict with empty Message and empty Errors falls back to compact JSON
+    empty_dict_err = MaestroHTTPError(
+        "HTTP 400",
+        status_code=400,
+        response_excerpt='{"Message": "", "Errors": {}}',
+    )
+    assert '{"Message": "", "Errors": {}}' in str(empty_dict_err)
+
+    # 4. Non-mapping JSON (short and long) falls back to compact JSON with truncation
+    short_list_err = MaestroHTTPError("HTTP 400", response_excerpt='["bad request"]')
+    assert '["bad request"]' in str(short_list_err)
+
+    long_list_err = MaestroHTTPError("HTTP 400", response_excerpt='["' + ("x" * 400) + '"]')
+    assert "..." in str(long_list_err)

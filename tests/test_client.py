@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import pathlib
 
 import httpx
 import pytest
@@ -299,3 +300,92 @@ def test_live_write_scenario_guard_blocks_enterprise_data() -> None:
         resolve_live_write_scenario(
             {"MAESTRO_ALLOW_LIVE_WRITES": "1", "MAESTRO_TEST_SCENARIO": "  enterprise data  "}
         )
+
+
+def test_env_example_uses_placeholders_and_documents_all_config_vars(
+    repo_root: pathlib.Path,
+) -> None:
+    from conftest import _read_dotenv
+
+    env_example = repo_root / ".env.example"
+    raw_text = env_example.read_text(encoding="utf-8")
+    parsed = _read_dotenv(env_example)
+
+    assert parsed["MAESTRO_URL"] == "https://maestro.example.com"
+    assert parsed["MAESTRO_AUTH_TYPE"] == "basic"
+    assert parsed["MAESTRO_USERNAME"] == "CHANGE_ME"
+    assert parsed["MAESTRO_PASSWORD"] == "CHANGE_ME"
+    assert "MAESTRO_CLIENT_ID=CHANGE_ME" in raw_text
+    assert "MAESTRO_CLIENT_SECRET=CHANGE_ME" in raw_text
+
+    expected_documented_vars = (
+        "MAESTRO_URL",
+        "MAESTRO_AUTH_TYPE",
+        "MAESTRO_USERNAME",
+        "MAESTRO_PASSWORD",
+        "MAESTRO_CLIENT_ID",
+        "MAESTRO_CLIENT_SECRET",
+        "MAESTRO_VERIFY_SSL",
+        "MAESTRO_MAX_CONNECTIONS",
+        "MAESTRO_CONNECT_TIMEOUT",
+        "MAESTRO_READ_TIMEOUT",
+        "MAESTRO_WORKSHEETS_SCRIPT",
+        "MAESTRO_VARIABLES_SCRIPT",
+    )
+    for var in expected_documented_vars:
+        assert var in raw_text, f"{var} missing from .env.example"
+
+    cfg = MaestroConfig.from_env(parsed)
+    assert cfg.base_url == "https://maestro.example.com"
+
+
+def test_read_dotenv_handles_missing_comments_and_quotes(tmp_path: pathlib.Path) -> None:
+    from conftest import _read_dotenv
+
+    assert _read_dotenv(tmp_path / "missing.env") == {}
+
+    sample = tmp_path / "sample.env"
+    sample.write_text(
+        "# comment\n"
+        "\n"
+        "INVALID_LINE_WITHOUT_EQUALS\n"
+        'MAESTRO_URL = "https://maestro.example.com"\n'
+        "MAESTRO_USERNAME='demo_user'\n"
+        "MAESTRO_AUTH_TYPE=basic\n",
+        encoding="utf-8",
+    )
+    assert _read_dotenv(sample) == {
+        "MAESTRO_URL": "https://maestro.example.com",
+        "MAESTRO_USERNAME": "demo_user",
+        "MAESTRO_AUTH_TYPE": "basic",
+    }
+
+
+def test_integration_collection_hook_skips_by_default_and_runs_when_selected() -> None:
+    from types import SimpleNamespace
+
+    from conftest import pytest_collection_modifyitems
+
+    class _DummyItem:
+        def __init__(self, keywords: set[str]) -> None:
+            self.keywords = keywords
+            self.markers: list[pytest.MarkDecorator] = []
+
+        def add_marker(self, marker: pytest.MarkDecorator) -> None:
+            self.markers.append(marker)
+
+    def _cfg(markexpr: str) -> SimpleNamespace:
+        return SimpleNamespace(getoption=lambda _opt: markexpr)
+
+    int_item = _DummyItem({"integration"})
+    unit_item = _DummyItem(set())
+    pytest_collection_modifyitems(_cfg(""), [int_item, unit_item])  # type: ignore[arg-type]
+    assert len(int_item.markers) == 1
+    assert unit_item.markers == []
+
+    int_item_selected = _DummyItem({"integration"})
+    pytest_collection_modifyitems(
+        _cfg("integration"),  # type: ignore[arg-type]
+        [int_item_selected],  # type: ignore[list-item]
+    )
+    assert int_item_selected.markers == []
