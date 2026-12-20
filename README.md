@@ -15,13 +15,22 @@ Modern, strictly typed Python 3.12+ client library and offline metadata CLI for 
 
 Requires **Python 3.12+**.
 
-```bash
-# With uv (recommended)
-uv add maestro-py
+> **Note:** `maestro-py` is not yet published to PyPI. Until an initial PyPI release is published, install directly from GitHub or a local checkout/wheel using `pip` or `uv`.
 
-# Or from a local checkout for development
-uv sync
+```bash
+# With pip (from GitHub)
+pip install git+https://github.com/GeraldPinkney/maestro-py
+
+# With uv (from GitHub)
+uv add git+https://github.com/GeraldPinkney/maestro-py
+
+# From a local checkout or built wheel
+pip install -e .                        # editable install with pip
+uv add ../path/to/maestro-py            # add local checkout in another uv project
+uv sync                                 # set up .venv inside this repo for development
 ```
+
+By default, both `pip` and `uv` fetch packages from PyPI (`https://pypi.org/simple`). To point `uv` at a private package index (e.g. Artifactory or Azure Artifacts), configure `[[tool.uv.index]]` in `pyproject.toml` or set `UV_DEFAULT_INDEX` / `--default-index`.
 
 ## Quickstart
 
@@ -193,6 +202,16 @@ maestro-py model describe Mfg::Part --data-dir ./maestro_model_cache
 For the complete per-module migration reference, see [docs/migration-from-legacy.md](docs/migration-from-legacy.md).
 
 ## Local Development
+
+This repository uses **[uv](https://docs.astral.sh/uv/)** (`pyproject.toml` + `uv.lock`) to manage `.venv` and pinned dependencies deterministically:
+
+| `pip` / `venv` workflow | `uv` equivalent |
+| :--- | :--- |
+| `python -m venv .venv` + `pip install -e ".[dev]"` | `uv sync` |
+| `pip install <pkg>` + update requirements | `uv add <pkg>` |
+| `pip install --require-hashes -r requirements.lock` | `uv sync --locked` (used in CI) |
+| Activate `.venv` then run `pytest` | `uv run pytest` |
+| Drop-in `pip` CLI | `uv pip install ...` |
 
 ```bash
 uv sync
