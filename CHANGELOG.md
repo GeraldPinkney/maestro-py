@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Workbook`, `Worksheet`, `WorksheetColumn`, `WorksheetRow`, and `Cell` aligned with Chapters 18–19 of the Maestro Web Services Guide (`workbookScope`, `outputFormat`, `FilterExpression`, `PreserveDataOrigin`, `DELETE /worksheet/{id}` cancellation, sequential per-`queryId` paging, and parallel multi-worksheet refresh) (`src/maestro/workbooks.py`).
 - Extracted searchable Maestro Web Services Guide reference text at `docs/reference/RR_Web.txt` (with `docs/reference/*.pdf` git-ignored).
 - Scenario-scoped live read-write-delete integration tests (`live_write_scenario` fixture hard-blocking `Enterprise Data`), live `Worksheet.cancel_query()` verification, and `>= 90%` per-module branch coverage across all `src/maestro/` modules.
+- Curated top-level public API facade via `__all__` in `src/maestro/__init__.py` (zero import side effects), offline `maestro-py model tables` / `maestro-py model describe` CLI diagnostics (`src/maestro/cli.py`, `tests/test_cli.py`), and complete `README.md` quickstart and migration documentation.
 
 ### Fixed
 - Use official `workbookScope` query parameter in `DataModel.from_workbook()` (Web Services Guide p.234).

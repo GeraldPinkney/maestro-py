@@ -66,3 +66,71 @@ def test_logging_utils_formats_and_appends_utc_jsonl(tmp_path: pathlib.Path) -> 
         "ts": "2026-12-07T12:30:00Z",
     }
     assert log_file.read_text(encoding="utf-8").splitlines() == [written]
+
+
+def test_public_api_all_contains_expected_symbols() -> None:
+    import maestro
+
+    expected = {
+        "__version__",
+        "ALL_PARTS_FILTER",
+        "ALL_SITES",
+        "AuthStrategy",
+        "BasicAuth",
+        "BulkOperationResult",
+        "Cell",
+        "ColumnSchema",
+        "DataModel",
+        "DataRow",
+        "DataTable",
+        "ENTERPRISE_DATA_SCENARIO",
+        "FilterRef",
+        "MaestroAuthError",
+        "MaestroClient",
+        "MaestroConfig",
+        "MaestroConfigError",
+        "MaestroDataError",
+        "MaestroError",
+        "MaestroHTTPError",
+        "MaestroModelError",
+        "MaestroScriptError",
+        "OAuth2ClientCredentialsAuth",
+        "ScenarioRef",
+        "Script",
+        "ScriptResult",
+        "TableRef",
+        "TableSchema",
+        "Workbook",
+        "WorkbookRef",
+        "Worksheet",
+        "WorksheetColumn",
+        "WorksheetImportResult",
+        "WorksheetRow",
+        "calc_optimal_page_size",
+        "normalize_handle_id",
+        "redact_url",
+        "run_script",
+    }
+    exported = set(maestro.__all__)
+    assert expected.issubset(exported)
+    for name in maestro.__all__:
+        assert hasattr(maestro, name), f"Missing exported symbol: {name}"
+
+
+def test_public_facade_imports_cleanly_in_fresh_interpreter(repo_root: pathlib.Path) -> None:
+    """Importing top-level maestro and accessing every __all__ symbol has zero side effects."""
+    script = (
+        "import maestro; "
+        "missing = [n for n in maestro.__all__ if not hasattr(maestro, n)]; "
+        "assert not missing, missing"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == ""
+    assert proc.stderr == ""
