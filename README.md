@@ -1,87 +1,220 @@
-# agentic-python-template (`maestro-py`)
+# maestro-py
 
-A reusable, opinionated Python project template built for **Antigravity (`agy`)** and modern agentic coding workflows. It works out of the box both as a **GitHub Template Repository** (*"Use this template"*) and as a **Copier template**.
+Modern, strictly typed Python 3.12+ client library and offline metadata CLI for **Kinaxis Maestro** (formerly RapidResponse).
 
-## What Is Included
+## Highlights
 
-- **Agent Governance (`.agents/` + `AGENTS.md`):**
-  - Lean always-on [AGENTS.md](AGENTS.md) following the open `AGENTS.md` standard.
-  - Glob-scoped rules under `.agents/rules/` (`python-style.md`, `tests-and-fixtures.md`, `ci-and-packaging.md`).
-  - Progressive-disclosure skills under `.agents/skills/` (`issue-tdd-workflow` + `references/premortem-checklist.md`, `github-tracking`, `review-diff`, `evolve-conventions`).
-  - Deterministic Antigravity `PreToolUse` safety hook (`.agents/hooks.json` + `.agents/hooks/guard_pretool.py`) with full unit test coverage.
-- **Executable Quality Engineering (`tests/`):**
-  - `ResourceWarning` session-fail gate and temp-dir isolation in `tests/conftest.py`.
-  - Fresh-interpreter package & CLI import smoke test (`tests/test_smoke.py`).
-  - Single-source SHA-256 golden fixture integrity manifest (`tests/fixture_checksums.sha256` + `tests/test_fixture_integrity.py`).
-  - Generalized repository boundary & root-cleanliness gate (`tests/repo_boundary_allowlist.json` + `tests/test_repo_boundary.py`).
-- **Modern Python Packaging & Hardened CI:**
-  - Single-source `pyproject.toml` (`uv`, `hatchling`, `[project.scripts]`, `ruff` check + format, `mypy --strict`, `pytest`, `coverage`, `pip-audit`).
-  - Cross-OS GitHub Actions matrix (`ubuntu-latest` + `windows-latest`, Python 3.12 & 3.13) with least-privilege `permissions: contents: read`, `concurrency`, `pip-audit`, JUnit + coverage step summary, and a single `check` aggregator job for branch protection.
-  - `.pre-commit-config.yaml`, `.editorconfig`, `.gitattributes`, `.github/dependabot.yml`, `docs/adr/`, `docs/reviews/`, and agent-ready issue/PR templates.
-- **Optional Docker Overlay:**
-  - Multi-stage `uv`-based `Dockerfile` running as non-root `appuser`, `.dockerignore`, `docker-compose.yml`, and static contract tests (`tests/test_docker_overlay.py`).
+- **Single runtime dependency (`httpx`):** Lightweight install with stdlib frozen dataclasses (`py.typed` / `mypy --strict`).
+- **Sync-first, leak-free HTTP lifecycle:** Context-managed `MaestroClient` backed by one thread-safe `httpx.Client`, with `BasicAuth` and thread-safe cached `OAuth2ClientCredentialsAuth` (plus single automatic `401` refresh retry).
+- **Explicit writes by default:** In-memory row and cell edits stay local until you call `.upload()` or `.delete()`—no surprise live writes to Maestro scenarios.
+- **Fast O(N) offline & live `DataModel`:** Load table/column metadata from the packaged snapshot (`DataModel.from_package()`), a local TSV directory (`from_directory()`), or a live helper workbook (`from_workbook()`), and cache snapshots locally (`to_directory()`).
+- **Safe pagination & cancellation:** Bounded concurrent bulk export with `finishExport=true` cleanup, sequential per-`queryId` worksheet paging, parallel multi-worksheet refresh, and `DELETE /worksheet/{id}` cancellation.
+- **Secret-safe errors & logging:** Passwords, client secrets, bearer tokens, `Authorization` headers, and sensitive query parameters are redacted from `__repr__`, exceptions, and logs; library loggers use `NullHandler` without modifying root logging.
 
-## Using This Template
+## Installation
 
-### Option A — GitHub "Use this template"
-
-1. Click **Use this template → Create a new repository** on GitHub and clone your new repo.
-2. Run the one-shot bootstrapper to rename `maestro-py` / `maestro`, toggle optional overlays, and reset `CHANGELOG.md`:
-   ```bash
-   uv run python scripts/bootstrap.py \
-     --project-name my-service \
-     --package-name my_service \
-     --github-owner your-handle \
-     --description "Short description of your service." \
-     --cleanup-template-files
-   ```
-   Optional flags: `--no-docker`, `--no-repo-boundary`, `--no-golden-fixtures`, `--no-agent-hooks`.
-3. Refresh the lockfile and verify all gates:
-   ```bash
-   uv lock
-   uv sync
-   uv run pytest
-   ```
-
-### Option B — Copier
+Requires **Python 3.12+**.
 
 ```bash
-uvx copier copy --trust gh:GeraldPinkney/agentic-python-template my-service
+# With uv (recommended)
+uv add maestro-py
+
+# Or from a local checkout for development
+uv sync
 ```
 
-Copier prompts for project metadata and optional overlays, then invokes `scripts/bootstrap.py` automatically.
+## Quickstart
+
+### 1. Configure and Open a Client
+
+Prefer environment-driven configuration via `MaestroConfig.from_env()` (see [.env.example](.env.example)), or construct `MaestroConfig` explicitly with `BasicAuth` or `OAuth2ClientCredentialsAuth`:
+
+```python
+import os
+from maestro import (
+    BasicAuth,
+    MaestroClient,
+    MaestroConfig,
+    OAuth2ClientCredentialsAuth,
+    ScenarioRef,
+)
+
+# Option A: Load MAESTRO_URL, MAESTRO_AUTH_TYPE, and credentials from environment
+config = MaestroConfig.from_env()
+
+# Option B: Explicit BasicAuth (never hardcode real credentials in source)
+config = MaestroConfig(
+    base_url="https://maestro.example.com",
+    auth=BasicAuth(
+        username=os.environ["MAESTRO_USERNAME"],
+        password=os.environ["MAESTRO_PASSWORD"],
+    ),
+    default_scenario=ScenarioRef("Enterprise Data", scope="Public"),
+)
+
+# Option C: Explicit OAuth2 client credentials
+oauth_config = MaestroConfig(
+    base_url="https://maestro.example.com",
+    auth=OAuth2ClientCredentialsAuth(
+        client_id=os.environ["MAESTRO_CLIENT_ID"],
+        client_secret=os.environ["MAESTRO_CLIENT_SECRET"],
+        token_url="https://maestro.example.com/oauth2/token",
+    ),
+)
+
+with MaestroClient(config) as client:
+    ...
+```
+
+### 2. Inspect Table Metadata (`DataModel`)
+
+```python
+from maestro import DataModel
+
+# Offline packaged metadata snapshot (zero network calls)
+model = DataModel.from_package()
+part = model.get_table("Mfg::Part")
+print(part.name, part.key_fields, model.validate_field("Mfg::Part", "Site.Value"))
+
+# Or load live from a helper workbook and cache locally as Tables.tab / Fields.tab
+# live_model = DataModel.from_workbook(client, workbook="KXSHelperREST")
+# live_model.to_directory("./maestro_model_cache")
+# cached_model = DataModel.from_directory("./maestro_model_cache")
+```
+
+### 3. Bulk Export, Upload, and Delete (`DataTable` & `DataRow`)
+
+> **Filter syntax note:** Maestro `/integration/V1/bulk/export` filter expressions use single `=` (e.g. `Name = "PART-001"`), not `==`.
+
+```python
+from maestro import DataModel, DataRow, DataTable, MaestroClient, MaestroConfig, ScenarioRef
+
+model = DataModel.from_package()
+
+with MaestroClient(MaestroConfig.from_env()) as client:
+    parts = DataTable(
+        client,
+        model,
+        "Mfg::Part",
+        columns=["Name", "Site.Value", "Description"],
+        table_filter='Name = "PART-001"',
+        scenario=ScenarioRef("Sandbox", scope="Public"),
+    )
+
+    # Explicit refresh (constructor defaults to refresh=False)
+    rows = parts.refresh()
+    records = [row.to_dict() for row in rows]
+
+    # Explicit batched upload and delete
+    new_row = DataRow.from_dict(
+        {"Name": "PART-002", "Site.Value": "SITE-A", "Description": "Demo part"},
+        parts.columns,
+    )
+    upload_results = parts.upload([new_row])
+    delete_results = parts.delete([new_row])
+```
+
+### 4. Query and Import Workbooks & Worksheets (`Workbook` / `Worksheet`)
+
+```python
+from maestro import FilterRef, MaestroClient, MaestroConfig, ScenarioRef, Workbook, Worksheet
+
+with MaestroClient(MaestroConfig.from_env()) as client:
+    # Single worksheet refresh (sequential per-queryId paging)
+    ws = Worksheet(
+        client,
+        workbook="Orders by Customer",
+        name="Order Lines",
+        scenario=ScenarioRef("Sandbox", scope="Public"),
+        filter_ref=FilterRef("All Parts", scope="Public"),
+    )
+    rows = ws.refresh(page_size=5000, output_format="Raw")
+
+    # Multi-worksheet parallel refresh
+    wb = Workbook(
+        client,
+        workbook="Orders by Customer",
+        worksheet_names=["Order Lines", "Summary"],
+        scenario=ScenarioRef("Sandbox", scope="Public"),
+    )
+    data_by_sheet = wb.refresh()
+
+    # Explicit chunked upload (rows are never uploaded on item assignment)
+    import_results = ws.upload(rows[:10], chunk_size=5000)
+```
+
+### 5. Execute Maestro Scripts (`Script` & `run_script`)
+
+```python
+from maestro import MaestroClient, MaestroConfig, Script, run_script
+
+with MaestroClient(MaestroConfig.from_env()) as client:
+    # One-shot helper (raises MaestroScriptError on script error by default)
+    result = run_script(client, "My.Helper.Script", parameters={"Limit": 50})
+    print(result.status, result.value)
+
+    # Reusable Script object with opt-in non-raising inspection
+    script = Script(client, "My.Helper.Script", scope="Public")
+    raw = script.execute(parameters={"Limit": 10}, raise_on_error=False)
+```
+
+## CLI (`maestro-py`)
+
+`maestro-py` provides offline DataModel inspection commands backed by the packaged metadata snapshot (or a custom `--data-dir` exported via `DataModel.to_directory()`):
+
+```bash
+maestro-py --version
+maestro-py model tables --namespace Mfg --search Part
+maestro-py model tables --namespace Mfg --json
+maestro-py model describe Mfg::Part
+maestro-py model describe Mfg::Part --json
+maestro-py model describe Mfg::Part --data-dir ./maestro_model_cache
+```
+
+## Security & Operational Hygiene
+
+- **Never commit `.env` or live credentials.** Copy [.env.example](.env.example) to a git-ignored `.env` for local opt-in integration tests (`MAESTRO_URL`, `MAESTRO_USERNAME`, `MAESTRO_PASSWORD`, etc.).
+- **Automatic redaction:** `BasicAuth`, `OAuth2ClientCredentialsAuth`, `MaestroClient`, and `redact_url()` strip passwords, client secrets, bearer tokens, `Authorization` headers, and sensitive query parameters from representations, exceptions, and logs.
+- **No implicit writes or global logging side effects:** Library imports perform zero network or file I/O, never call `logging.basicConfig()`, and never write to Maestro until you call `.upload()`, `.delete()`, or `.execute()`.
+- See [SECURITY.md](SECURITY.md) for vulnerability reporting.
+
+## Migrating from Legacy `RapidResponse`
+
+| Area | Legacy `RapidResponse` | `maestro-py` |
+| :--- | :--- | :--- |
+| Config & client | `Environment({...})` dict; mixed `requests` + `httpx.AsyncClient` + `asyncio.run()` | `MaestroConfig` / `MaestroConfig.from_env()` + context-managed sync `MaestroClient` |
+| Auth & secrets | Shared mutable `global_headers`; credentials leaked in error strings | `BasicAuth` / thread-safe `OAuth2ClientCredentialsAuth` with automatic `401` retry and redaction |
+| DataModel | Single `DataModel(...)` constructor; O(N²) indexing; Windows `\\` joins | `DataModel.from_package()` / `from_directory()` / `from_workbook()` + `to_directory()`, O(N) indexed, cycle-safe |
+| DataTable writes | Default `refresh=True`, `sync=True` (writes inside `__setitem__` / `append`) | Default `refresh=False`; local mutations + explicit `refresh()`, `upload()`, `delete()` |
+| Workbooks | `Scope=` param; broken concurrent cursor paging; duplicate chunk uploads | Official `workbookScope`/`outputFormat`; sequential per-`queryId` paging; parallel sheet refresh; `cancel_query()` |
+| Scripts | `Script.execute()` swallowed `ScriptError` and returned `None` | `Script.execute()` / `run_script()` return immutable `ScriptResult` and raise `MaestroScriptError` by default |
+| Exceptions | Skipped `super().__init__()`, logged raw payloads inside `__init__` | Typed `MaestroError` hierarchy with contextual diagnostics and zero side-effect logging |
+
+For the complete per-module migration reference, see [docs/migration-from-legacy.md](docs/migration-from-legacy.md).
 
 ## Local Development
 
 ```bash
 uv sync
-uv run maestro-py --help
 uv run python tests/test_fixture_integrity.py
 uv run python tests/test_repo_boundary.py
-uv run ruff check src tests scripts .agents/hooks
-uv run ruff format --check src tests scripts .agents/hooks
+uv run ruff check src tests .agents/hooks
+uv run ruff format --check src tests .agents/hooks
 uv run mypy src
 uv run pytest
 ```
 
-### Pre-commit (Optional Local Hooks)
+To run opt-in live integration tests against a configured local/dev Maestro instance (requires a local `.env` with `MAESTRO_*` variables):
 
 ```bash
-uvx pre-commit install
-uvx pre-commit run --all-files
-```
-
-### Docker Overlay
-
-```bash
-docker compose build
-docker compose run --rm app --help
+uv run pytest -m integration
 ```
 
 ## Documentation
 
 - [Architecture Overview](docs/architecture.md)
 - [Architecture Decision Records (ADRs)](docs/adr/README.md)
-- [Dated Code Reviews](docs/reviews/README.md)
+- [Legacy Migration Guide](docs/migration-from-legacy.md)
+- [Changelog](CHANGELOG.md)
 - [Contributing Guide](CONTRIBUTING.md)
 - [Security Policy](SECURITY.md)

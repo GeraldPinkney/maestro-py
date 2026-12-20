@@ -80,6 +80,11 @@
     "owner": "core",
     "reason": "Unit tests for BasicAuth and OAuth2ClientCredentialsAuth"
   },
+  "tests/test_cli.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Unit tests for maestro-py CLI offline metadata inspection commands"
+  },
   "tests/test_client.py": {
     "role": "test",
     "owner": "core",

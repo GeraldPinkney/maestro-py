@@ -1,6 +1,76 @@
-"""Starter package scaffolded from agentic-python-template."""
+"""Modern Python client library for Kinaxis Maestro (formerly RapidResponse)."""
 
 from __future__ import annotations
 
-__all__ = ["__version__"]
+from maestro.auth import AuthStrategy, BasicAuth, OAuth2ClientCredentialsAuth
+from maestro.client import MaestroClient, MaestroConfig
+from maestro.data_model import ColumnSchema, DataModel, TableSchema
+from maestro.exceptions import (
+    MaestroAuthError,
+    MaestroConfigError,
+    MaestroDataError,
+    MaestroError,
+    MaestroHTTPError,
+    MaestroModelError,
+    MaestroScriptError,
+    redact_url,
+)
+from maestro.models import (
+    ALL_PARTS_FILTER,
+    ALL_SITES,
+    ENTERPRISE_DATA_SCENARIO,
+    BulkOperationResult,
+    FilterRef,
+    ScenarioRef,
+    ScriptResult,
+    TableRef,
+    WorkbookRef,
+    WorksheetImportResult,
+    normalize_handle_id,
+)
+from maestro.scripts import Script, run_script
+from maestro.tables import DataRow, DataTable, calc_optimal_page_size
+from maestro.workbooks import Cell, Workbook, Worksheet, WorksheetColumn, WorksheetRow
+
 __version__ = "0.1.0"
+
+__all__ = [
+    "ALL_PARTS_FILTER",
+    "ALL_SITES",
+    "ENTERPRISE_DATA_SCENARIO",
+    "AuthStrategy",
+    "BasicAuth",
+    "BulkOperationResult",
+    "Cell",
+    "ColumnSchema",
+    "DataModel",
+    "DataRow",
+    "DataTable",
+    "FilterRef",
+    "MaestroAuthError",
+    "MaestroClient",
+    "MaestroConfig",
+    "MaestroConfigError",
+    "MaestroDataError",
+    "MaestroError",
+    "MaestroHTTPError",
+    "MaestroModelError",
+    "MaestroScriptError",
+    "OAuth2ClientCredentialsAuth",
+    "ScenarioRef",
+    "Script",
+    "ScriptResult",
+    "TableRef",
+    "TableSchema",
+    "Workbook",
+    "WorkbookRef",
+    "Worksheet",
+    "WorksheetColumn",
+    "WorksheetImportResult",
+    "WorksheetRow",
+    "__version__",
+    "calc_optimal_page_size",
+    "normalize_handle_id",
+    "redact_url",
+    "run_script",
+]
