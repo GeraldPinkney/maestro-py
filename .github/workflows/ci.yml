@@ -102,15 +102,19 @@ jobs:
           cov = Path("coverage.xml")
           if cov.is_file():
               cov_root = ET.parse(cov).getroot()
-              total_rate = float(cov_root.attrib.get("line-rate", 0.0)) * 100.0
-              lines.append(f"**Line coverage:** `{total_rate:.1f}%`")
+              line_rate = float(cov_root.attrib.get("line-rate", 0.0)) * 100.0
+              branch_rate = float(cov_root.attrib.get("branch-rate", 0.0)) * 100.0
+              lines.append(
+                  f"**Coverage:** `{line_rate:.1f}%` line | `{branch_rate:.1f}%` branch"
+              )
               lines.append("")
-              lines.append("| Module | Coverage |")
-              lines.append("| :--- | ---: |")
+              lines.append("| Module | Line | Branch |")
+              lines.append("| :--- | ---: | ---: |")
               for cls in sorted(cov_root.findall(".//class"), key=lambda c: c.attrib.get("filename", "")):
                   filename = cls.attrib.get("filename", "")
-                  rate = float(cls.attrib.get("line-rate", 0.0)) * 100.0
-                  lines.append(f"| `{filename}` | {rate:.1f}% |")
+                  cls_line = float(cls.attrib.get("line-rate", 0.0)) * 100.0
+                  cls_branch = float(cls.attrib.get("branch-rate", 0.0)) * 100.0
+                  lines.append(f"| `{filename}` | {cls_line:.1f}% | {cls_branch:.1f}% |")
               lines.append("")
 
           with Path(summary_path).open("a", encoding="utf-8") as fh:
