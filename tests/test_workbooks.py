@@ -501,3 +501,52 @@ def test_worksheet_and_workbook_local_mutations_properties_and_error_guards() ->
         pytest.raises(MaestroDataError, match="invalid variable JSON"),
     ):
         Workbook(c_bad_var, "Wbk")
+
+
+def test_cell_worksheet_row_and_upload_normalize_none_to_empty_string() -> None:
+    """Issue #35: None values normalize to '' rather than literal 'None'."""
+    cell = Cell(value=None, datatype="String", column_id="Note", header="Note", is_editable=True)
+    assert cell.value == ""
+    cell.value = "Updated"
+    cell.value = None
+    assert cell.value == ""
+
+    cols = (
+        WorksheetColumn(id="Part", header="Part", datatype="String", is_editable=False),
+        WorksheetColumn(id="Note", header="Note", datatype="String", is_editable=True),
+    )
+    row = WorksheetRow(["P1", None], cols)
+    assert row["Note"] == ""
+    assert row.to_list() == ["P1", ""]
+    row["Note"] = "Filled"
+    row["Note"] = None
+    assert row["Note"] == ""
+    row[1] = "Filled2"
+    row[1] = None
+    assert row[1] == ""
+
+    sent_payloads: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent_payloads.append(json.loads(request.read().decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "Success": True,
+                "Worksheets": [
+                    {
+                        "WorksheetName": "SheetA",
+                        "ImportedRowCount": 1,
+                        "InsertedRowCount": 1,
+                        "ErrorRowCount": 0,
+                        "Errors": [],
+                    }
+                ],
+            },
+        )
+
+    with _make_client(handler) as client:
+        ws = Worksheet(client, "Wbk", "SheetA")
+        ws.upload([["P1", None]])
+
+    assert sent_payloads[0]["Rows"] == [{"Values": ["P1", ""]}]

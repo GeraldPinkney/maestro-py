@@ -51,6 +51,49 @@ def calc_optimal_page_size(
     return max(minimum, round(suggested * (factor / 1000.0)))
 
 
+def _stringify_value(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def _split_escaped_delimited_row(raw_line: str, delimiter: str = "\t") -> list[str]:
+    """Split a Maestro bulk-export row, unescaping ``\\<delimiter>`` sequences.
+
+    Per Chapter 25 of the Maestro Web Services Guide, literal occurrences of
+    ``delimiter`` inside field values are escaped with a leading backslash.
+    Ordinary backslashes (such as Windows or UNC paths) are preserved intact.
+    """
+    if raw_line.endswith("\r\n"):
+        line = raw_line[:-2]
+    elif raw_line.endswith("\n"):
+        line = raw_line[:-1]
+    else:
+        line = raw_line
+
+    escaped = "\\" + delimiter
+    if escaped not in line:
+        return line.split(delimiter)
+
+    fields: list[str] = []
+    buf: list[str] = []
+    i = 0
+    length = len(line)
+    while i < length:
+        ch = line[i]
+        if ch == "\\" and i + 1 < length and line[i + 1] == delimiter:
+            buf.append(delimiter)
+            i += 2
+            continue
+        if ch == delimiter:
+            fields.append("".join(buf))
+            buf.clear()
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    fields.append("".join(buf))
+    return fields
+
+
 class DataRow:
     """Mutable in-memory row aligned with a :class:`DataTable`'s column schema.
 
@@ -63,7 +106,7 @@ class DataRow:
         columns: Sequence[ColumnSchema],
     ) -> None:
         cols = tuple(columns)
-        vals = [str(v) for v in values]
+        vals = [_stringify_value(v) for v in values]
         if len(vals) != len(cols):
             raise MaestroDataError(
                 f"Row value count ({len(vals)}) does not match column count ({len(cols)})",
@@ -115,9 +158,9 @@ class DataRow:
             idx = self._col_index.get(key)
             if idx is None:
                 raise KeyError(key)
-            self._values[idx] = str(value)
+            self._values[idx] = _stringify_value(value)
         else:
-            self._values[key] = str(value)
+            self._values[key] = _stringify_value(value)
 
     def __getattr__(self, name: str) -> str:
         idx = self._col_index.get(name)
@@ -322,7 +365,7 @@ class DataTable:
         self._rows.extend(coerced)
         self._total_row_count = len(self._rows)
 
-    def _qualified_write_fields(self) -> list[str]:
+    def _qualified_fields(self) -> list[str]:
         table_ns = self._schema.ref.namespace
         qualified: list[str] = []
         for col in self._columns:
@@ -343,7 +386,7 @@ class DataTable:
         init_payload: dict[str, Any] = {
             "Scenario": self._scenario.to_api_dict(),
             "Table": self._schema.ref.to_api_dict(),
-            "Fields": [col.name for col in self._columns],
+            "Fields": self._qualified_fields(),
             "Filter": self._filter,
         }
         init_resp = self._client.post_json(self._client.bulk_export_url, json_body=init_payload)
@@ -391,7 +434,7 @@ class DataTable:
                     raise MaestroDataError(
                         f"Expected tab-delimited string row, got {type(raw_line).__name__}"
                     )
-                values = raw_line.rstrip("\r\n").split("\t")
+                values = _split_escaped_delimited_row(raw_line, "\t")
                 parsed.append(DataRow(values, self._columns))
             return parsed
 
@@ -482,7 +525,7 @@ class DataTable:
             if batch_size is not None
             else calc_optimal_page_size(self._columns, suggested=100_000)
         )
-        qualified_fields = self._qualified_write_fields()
+        qualified_fields = self._qualified_fields()
         results: list[BulkOperationResult] = []
 
         for start in range(0, len(rows), effective_batch):

@@ -493,3 +493,100 @@ def test_datatable_and_datarow_helpers_slicing_validation_and_error_guards(
         assert exc_info.value.details["row_errors"] == [
             {"Row": 0, "Column": -1, "Message": "Missing ref BuyerCode"}
         ]
+
+
+def test_datatable_refresh_qualifies_cross_namespace_fields_and_unescapes_delimiters(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Issue #35: bulk export qualifies cross-namespace fields and unescapes \\t delimiters."""
+    dm = _make_data_model(tmp_path)
+    export_payloads: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and str(request.url).endswith("/integration/V1/bulk/export"):
+            export_payloads.append(json.loads(request.read().decode("utf-8")))
+            return httpx.Response(200, json={"ExportId": "#qesc1", "TotalRows": 4})
+
+        return httpx.Response(
+            200,
+            json={
+                "ExportId": "#qesc1",
+                "TotalRows": 4,
+                "Rows": [
+                    # Escaped tab inside Description, plus literal Windows path backslash
+                    "P1\tS1\tColA\\\tColB\tC:\\Users\\demo",
+                    # Multiple escaped tabs + UNC path preserved byte-identically
+                    "P2\tS1\tA\\\tB\\\tC\t\\\\server\\share\\file",
+                    # Trailing empty field + single wire CRLF stripped cleanly
+                    "P3\tS1\tPlain\t\r\n",
+                    # Trailing newline inside final Note value preserved (only one wire LF stripped)
+                    "P4\tS1\tNote\tLine1\nLine2\n\n",
+                ],
+            },
+        )
+
+    with _make_client(handler) as client:
+        dt = DataTable(
+            client,
+            dm,
+            "Mfg::Part",
+            columns=["Name", "Site.Value", "Description", "CustomTag"],
+        )
+        rows = dt.refresh()
+
+    # Cross-namespace field CustomTag must be qualified on bulk export too
+    assert len(export_payloads) == 1
+    assert export_payloads[0]["Fields"] == [
+        "Name",
+        "Site.Value",
+        "Description",
+        "Custom::CustomTag",
+    ]
+
+    assert len(rows) == 4
+    assert rows[0].to_dict() == {
+        "Name": "P1",
+        "Site.Value": "S1",
+        "Description": "ColA\tColB",
+        "CustomTag": r"C:\Users\demo",
+    }
+    assert rows[1].to_dict() == {
+        "Name": "P2",
+        "Site.Value": "S1",
+        "Description": "A\tB\tC",
+        "CustomTag": r"\\server\share\file",
+    }
+    assert rows[2].to_dict() == {
+        "Name": "P3",
+        "Site.Value": "S1",
+        "Description": "Plain",
+        "CustomTag": "",
+    }
+    assert rows[3].to_dict() == {
+        "Name": "P4",
+        "Site.Value": "S1",
+        "Description": "Note",
+        "CustomTag": "Line1\nLine2\n",
+    }
+
+
+def test_data_row_normalizes_none_to_empty_string() -> None:
+    """Issue #35: None values normalize to '' rather than literal 'None'."""
+    cols = (
+        ColumnSchema(name="Name", datatype="String", is_key=True, field_namespace="Mfg"),
+        ColumnSchema(name="Description", datatype="String", is_key=False, field_namespace="Mfg"),
+    )
+    row = DataRow(["P1", None], cols)
+    assert row["Description"] == ""
+    assert row.to_list() == ["P1", ""]
+
+    from_dict_row = DataRow.from_dict({"Name": "P1", "Description": None}, cols)
+    assert from_dict_row["Description"] == ""
+
+    row["Description"] = "Set"
+    assert row["Description"] == "Set"
+    row["Description"] = None
+    assert row["Description"] == ""
+    row[1] = "Again"
+    row[1] = None
+    assert row[1] == ""

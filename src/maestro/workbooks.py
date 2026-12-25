@@ -72,6 +72,10 @@ class WorksheetColumn:
         )
 
 
+def _stringify_value(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
 class Cell:
     """Typed wrapper around a single worksheet cell with editability & date formatting."""
 
@@ -84,7 +88,7 @@ class Cell:
         is_editable: bool,
     ) -> None:
         self._is_editable = bool(is_editable)
-        self._value = str(value)
+        self._value = _stringify_value(value)
         self.datatype = str(datatype)
         self.column_id = str(column_id)
         self.header = str(header)
@@ -103,7 +107,7 @@ class Cell:
             raise MaestroDataError(
                 f"Cannot modify read-only cell for column {self.column_id!r} ({self.header!r})"
             )
-        self._value = str(new_value)
+        self._value = _stringify_value(new_value)
 
     def formatted_value(self, *, today: datetime.date | None = None) -> str:
         """Format cell values for Maestro worksheet upload rules (clock-injectable)."""
@@ -148,7 +152,7 @@ class WorksheetRow:
         columns: Sequence[WorksheetColumn],
     ) -> None:
         cols = tuple(columns)
-        vals = [str(v) for v in values]
+        vals = [_stringify_value(v) for v in values]
         if len(vals) != len(cols):
             raise MaestroDataError(
                 f"Worksheet row length ({len(vals)}) does not match column count ({len(cols)})",
@@ -200,9 +204,9 @@ class WorksheetRow:
             idx = self._col_index.get(key)
             if idx is None:
                 raise KeyError(key)
-            self._values[idx] = str(value)
+            self._values[idx] = _stringify_value(value)
         else:
-            self._values[key] = str(value)
+            self._values[key] = _stringify_value(value)
 
     def __getattr__(self, name: str) -> str:
         idx = self._col_index.get(name)
@@ -519,7 +523,7 @@ class Worksheet:
             if isinstance(item, WorksheetRow):
                 serialized_rows.append(item.to_list())
             else:
-                vals = [str(v) for v in item]
+                vals = [_stringify_value(v) for v in item]
                 if self._columns and len(vals) != len(self._columns):
                     raise MaestroDataError(
                         f"Import row length ({len(vals)}) does not match worksheet column count "
