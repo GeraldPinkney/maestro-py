@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import pathlib
 import threading
 import time
@@ -14,7 +15,7 @@ import pytest
 from maestro.auth import BasicAuth
 from maestro.client import MaestroClient, MaestroConfig
 from maestro.data_model import ColumnSchema, DataModel
-from maestro.exceptions import MaestroDataError, MaestroModelError
+from maestro.exceptions import MaestroDataError, MaestroHTTPError, MaestroModelError
 from maestro.models import BulkOperationResult, ScenarioRef
 from maestro.tables import DataRow, DataTable, calc_optimal_page_size
 
@@ -590,3 +591,70 @@ def test_data_row_normalizes_none_to_empty_string() -> None:
     row[1] = "Again"
     row[1] = None
     assert row[1] == ""
+
+
+def test_datatable_cancel_export_and_mid_pagination_error_cleanup(
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Issue #36: cancel_export() calls DELETE and refresh() cancels on mid-pagination error."""
+    dm = _make_data_model(tmp_path)
+    deleted_urls: list[str] = []
+
+    def cancel_only_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE":
+            deleted_urls.append(str(request.url))
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+    with _make_client(cancel_only_handler) as client:
+        dt = DataTable(client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+        dt.cancel_export("#qexp_manual")
+
+    assert deleted_urls == [
+        "https://maestro.example.com/rapidresponse/integration/V1/bulk/export/qexp_manual"
+    ]
+
+    # Multi-page concurrent refresh fails on page 2 -> issues DELETE and preserves primary error
+    deleted_urls.clear()
+    delete_status = 204
+
+    def failing_page_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, json={"ExportId": "#qexp_fail", "TotalRows": 6})
+        if request.method == "DELETE":
+            deleted_urls.append(str(request.url))
+            return httpx.Response(
+                delete_status, text="already closed" if delete_status != 204 else ""
+            )
+        start = int(request.url.params["startRow"])
+        if start == 2:
+            return httpx.Response(503, text="Maestro temporarily unavailable")
+        return httpx.Response(200, json={"Rows": ["P0\tS0", "P1\tS1"]})
+
+    with _make_client(failing_page_handler, max_connections=3) as client:
+        dt = DataTable(client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+        with pytest.raises(MaestroHTTPError) as exc_info:
+            dt.refresh(page_size=2)
+
+    assert exc_info.value.status_code == 503
+    assert deleted_urls == [
+        "https://maestro.example.com/rapidresponse/integration/V1/bulk/export/qexp_fail"
+    ]
+
+    # When DELETE itself fails (HTTP 404), primary error is NOT masked and DEBUG event is logged
+    deleted_urls.clear()
+    delete_status = 404
+    with (
+        caplog.at_level(logging.DEBUG, logger="maestro.tables"),
+        _make_client(failing_page_handler, max_connections=1) as client,
+    ):
+        dt = DataTable(client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+        with pytest.raises(MaestroHTTPError) as exc_info2:
+            dt.refresh(page_size=2)
+
+    assert exc_info2.value.status_code == 503
+    assert deleted_urls == [
+        "https://maestro.example.com/rapidresponse/integration/V1/bulk/export/qexp_fail"
+    ]
+    assert any("bulk_export_cancel_failed" in r.getMessage() for r in caplog.records)

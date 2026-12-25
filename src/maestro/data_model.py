@@ -11,6 +11,7 @@ from __future__ import annotations
 import concurrent.futures
 import csv
 import importlib.resources
+import logging
 import pathlib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -18,6 +19,7 @@ from typing import Any
 
 from maestro.client import MaestroClient
 from maestro.exceptions import MaestroDataError, MaestroModelError
+from maestro.logging_utils import format_event
 from maestro.models import (
     ALL_PARTS_FILTER,
     ALL_SITES,
@@ -26,6 +28,9 @@ from maestro.models import (
     WorkbookRef,
     normalize_handle_id,
 )
+
+_LOGGER = logging.getLogger("maestro.data_model")
+_LOGGER.addHandler(logging.NullHandler())
 
 _REQUIRED_TABLE_COLUMNS = frozenset({"Table", "Namespace", "Type", "Keyed"})
 _REQUIRED_FIELD_COLUMNS = frozenset({"Table", "Namespace", "Field", "Type", "Key"})
@@ -790,7 +795,24 @@ def _fetch_helper_worksheet_rows(
     # Maestro's worksheet queryId cursor is strictly sequential per handle and
     # closes automatically when the last record is read.
     all_rows: list[list[str]] = []
-    for start_row in offsets:
-        all_rows.extend(_fetch_page(start_row))
+    try:
+        for start_row in offsets:
+            all_rows.extend(_fetch_page(start_row))
+    except BaseException:
+        try:
+            client.request("DELETE", f"{client.worksheet_url}/{query_id}")
+        except Exception as exc:
+            _LOGGER.debug(
+                "%s",
+                format_event(
+                    "helper_worksheet_cancel_failed",
+                    level="DEBUG",
+                    workbook=workbook.name,
+                    worksheet=worksheet_name,
+                    query_id=query_id,
+                    error_type=type(exc).__name__,
+                ),
+            )
+        raise
 
     return tuple(column_ids), all_rows

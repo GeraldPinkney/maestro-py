@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import logging
 from typing import Any
 
 import httpx
@@ -11,7 +12,7 @@ import pytest
 
 from maestro.auth import BasicAuth
 from maestro.client import MaestroClient, MaestroConfig
-from maestro.exceptions import MaestroConfigError, MaestroDataError
+from maestro.exceptions import MaestroConfigError, MaestroDataError, MaestroHTTPError
 from maestro.models import FilterRef, ScenarioRef, WorkbookRef, WorksheetImportResult
 from maestro.workbooks import Cell, Workbook, Worksheet, WorksheetColumn, WorksheetRow
 
@@ -550,3 +551,112 @@ def test_cell_worksheet_row_and_upload_normalize_none_to_empty_string() -> None:
         ws.upload([["P1", None]])
 
     assert sent_payloads[0]["Rows"] == [{"Values": ["P1", ""]}]
+
+
+def test_worksheet_refresh_cancels_query_on_mid_pagination_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Issue #36: Worksheet.refresh() cancels open QueryID on mid-pagination failure."""
+    deleted_urls: list[str] = []
+    delete_status = 204
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(
+                200,
+                json={
+                    "Worksheets": [
+                        {
+                            "Name": "SheetA",
+                            "QueryHandle": {"QueryID": "#qws_fail"},
+                            "TotalRowCount": 4,
+                            "Columns": [
+                                {
+                                    "Id": "Part",
+                                    "Header": "Part",
+                                    "DataType": "String",
+                                    "IsEditable": False,
+                                }
+                            ],
+                        }
+                    ]
+                },
+            )
+        if request.method == "DELETE":
+            deleted_urls.append(str(request.url))
+            return httpx.Response(delete_status, text="gone" if delete_status != 204 else "")
+        if int(request.url.params["startRow"]) == 2:
+            return httpx.Response(500, text="server failure")
+        return httpx.Response(200, json={"Rows": [{"Values": ["P0"]}, {"Values": ["P1"]}]})
+
+    with _make_client(handler) as client:
+        ws = Worksheet(client, "Wbk", "SheetA")
+        with pytest.raises(MaestroHTTPError) as exc_info:
+            ws.refresh(page_size=2)
+
+    assert exc_info.value.status_code == 500
+    assert deleted_urls == [
+        "https://maestro.example.com/rapidresponse/integration/V1/data/worksheet/qws_fail"
+    ]
+
+    # Cleanup DELETE failure never masks primary exception and logs DEBUG event
+    deleted_urls.clear()
+    delete_status = 404
+    with (
+        caplog.at_level(logging.DEBUG, logger="maestro.workbooks"),
+        _make_client(handler) as client,
+    ):
+        ws = Worksheet(client, "Wbk", "SheetA")
+        with pytest.raises(MaestroHTTPError) as exc_info2:
+            ws.refresh(page_size=2)
+
+    assert exc_info2.value.status_code == 500
+    assert deleted_urls == [
+        "https://maestro.example.com/rapidresponse/integration/V1/data/worksheet/qws_fail"
+    ]
+    assert any("worksheet_query_cancel_failed" in r.getMessage() for r in caplog.records)
+
+
+def test_worksheet_upload_rejects_mismatched_worksheet_row_columns() -> None:
+    """Issue #36: Worksheet.upload() validates WorksheetRow columns against loaded schema."""
+    import_called = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal import_called
+        if str(request.url).endswith("/integration/V1/data/workbook/import"):
+            import_called = True
+            return httpx.Response(200, json={"Success": True, "Worksheets": [{}]})
+        if request.method == "POST":
+            return httpx.Response(
+                200,
+                json={
+                    "Worksheets": [
+                        {
+                            "Name": "SheetA",
+                            "QueryHandle": {"QueryID": "#qa1"},
+                            "TotalRowCount": 1,
+                            "Columns": [
+                                {
+                                    "Id": "Part",
+                                    "Header": "Part",
+                                    "DataType": "String",
+                                    "IsEditable": True,
+                                }
+                            ],
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"Rows": [{"Values": ["P1"]}]})
+
+    with _make_client(handler) as client:
+        ws = Worksheet(client, "Wbk", "SheetA", refresh=True)
+        other_cols = (
+            WorksheetColumn(id="Other", header="Other", datatype="String", is_editable=True),
+            WorksheetColumn(id="Extra", header="Extra", datatype="String", is_editable=True),
+        )
+        mismatched = WorksheetRow(["X", "Y"], other_cols)
+        with pytest.raises(MaestroDataError, match="do not match"):
+            ws.upload([mismatched])
+
+    assert import_called is False

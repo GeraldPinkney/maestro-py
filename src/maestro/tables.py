@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import concurrent.futures
+import logging
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any, overload
 
 from maestro.client import MaestroClient
 from maestro.data_model import ColumnSchema, DataModel, TableSchema
 from maestro.exceptions import MaestroDataError
+from maestro.logging_utils import format_event
 from maestro.models import BulkOperationResult, ScenarioRef, TableRef, normalize_handle_id
+
+_LOGGER = logging.getLogger("maestro.tables")
+_LOGGER.addHandler(logging.NullHandler())
 
 _DATATYPE_PAGE_PENALTY: dict[str, int] = {
     "String": 90,
@@ -439,29 +444,53 @@ class DataTable:
             return parsed
 
         fetched: list[DataRow] = []
-        if len(offsets) == 1:
-            fetched.extend(_fetch_page(offsets[0], finish_export=True))
-        else:
-            # Fetch non-final pages concurrently with finishExport=false, then
-            # fetch the final page strictly last with finishExport=true so the
-            # export handle stays open for all in-flight workers and closes cleanly.
-            leading = offsets[:-1]
-            final_offset = offsets[-1]
-            if len(leading) == 1 or self._client.max_connections == 1:
-                for start in leading:
-                    fetched.extend(_fetch_page(start, finish_export=False))
+        try:
+            if len(offsets) == 1:
+                fetched.extend(_fetch_page(offsets[0], finish_export=True))
             else:
-                workers = max(1, min(self._client.max_connections, len(leading)))
-                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-                    for page_rows in pool.map(
-                        lambda s: _fetch_page(s, finish_export=False),
-                        leading,
-                    ):
-                        fetched.extend(page_rows)
-            fetched.extend(_fetch_page(final_offset, finish_export=True))
+                # Fetch non-final pages concurrently with finishExport=false, then
+                # fetch the final page strictly last with finishExport=true so the
+                # export handle stays open for all in-flight workers and closes cleanly.
+                leading = offsets[:-1]
+                final_offset = offsets[-1]
+                if len(leading) == 1 or self._client.max_connections == 1:
+                    for start in leading:
+                        fetched.extend(_fetch_page(start, finish_export=False))
+                else:
+                    workers = max(1, min(self._client.max_connections, len(leading)))
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                        for page_rows in pool.map(
+                            lambda s: _fetch_page(s, finish_export=False),
+                            leading,
+                        ):
+                            fetched.extend(page_rows)
+                fetched.extend(_fetch_page(final_offset, finish_export=True))
+        except BaseException:
+            self._try_cancel_export(export_id)
+            raise
 
         self._rows = fetched
         return list(self._rows)
+
+    def cancel_export(self, export_id: str) -> None:
+        """Cancel an active bulk export via ``DELETE /integration/V1/bulk/export/{id}``."""
+        normalized = normalize_handle_id(export_id)
+        self._client.request("DELETE", f"{self._client.bulk_export_url}/{normalized}")
+
+    def _try_cancel_export(self, export_id: str) -> None:
+        try:
+            self.cancel_export(export_id)
+        except Exception as exc:
+            _LOGGER.debug(
+                "%s",
+                format_event(
+                    "bulk_export_cancel_failed",
+                    level="DEBUG",
+                    table=self.name,
+                    export_id=export_id,
+                    error_type=type(exc).__name__,
+                ),
+            )
 
     # --- Bulk Upload & Remove -----------------------------------------------------
 
