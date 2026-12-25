@@ -12,6 +12,7 @@ from __future__ import annotations
 import concurrent.futures
 import datetime
 import json
+import logging
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from typing import Any, Literal, overload
 
 from maestro.client import MaestroClient
 from maestro.exceptions import MaestroConfigError, MaestroDataError
+from maestro.logging_utils import format_event
 from maestro.models import (
     ALL_PARTS_FILTER,
     ALL_SITES,
@@ -30,6 +32,9 @@ from maestro.models import (
     normalize_handle_id,
 )
 from maestro.scripts import run_script
+
+_LOGGER = logging.getLogger("maestro.workbooks")
+_LOGGER.addHandler(logging.NullHandler())
 
 OutputFormat = Literal["Raw", "Worksheet"]
 
@@ -468,28 +473,32 @@ class Worksheet:
         # Per Maestro Web Services Guide p.235 and live verification (#20), pages
         # on a single worksheet queryId must be fetched strictly sequentially.
         fetched: list[WorksheetRow] = []
-        for start_row in range(0, raw_total, page_size):
-            query_params: dict[str, str | int] = {
-                "queryId": query_id,
-                "workbookName": self._workbook.name,
-                "workbookScope": self._workbook.scope,
-                "worksheetName": self._name,
-                "startRow": start_row,
-                "pageSize": page_size,
-            }
-            if output_format is not None:
-                query_params["outputFormat"] = output_format
+        try:
+            for start_row in range(0, raw_total, page_size):
+                query_params: dict[str, str | int] = {
+                    "queryId": query_id,
+                    "workbookName": self._workbook.name,
+                    "workbookScope": self._workbook.scope,
+                    "worksheetName": self._name,
+                    "startRow": start_row,
+                    "pageSize": page_size,
+                }
+                if output_format is not None:
+                    query_params["outputFormat"] = output_format
 
-            page_resp = self._client.get_json(self._client.worksheet_url, params=query_params)
-            raw_rows = page_resp.get("Rows")
-            if not isinstance(raw_rows, list):
-                raise MaestroDataError(
-                    f"Worksheet {self._name!r} page missing 'Rows' list at startRow={start_row}"
-                )
-            for rec in raw_rows:
-                if not isinstance(rec, Mapping) or not isinstance(rec.get("Values"), list):
-                    raise MaestroDataError(f"Malformed row in worksheet {self._name!r}")
-                fetched.append(WorksheetRow(rec["Values"], self._columns))
+                page_resp = self._client.get_json(self._client.worksheet_url, params=query_params)
+                raw_rows = page_resp.get("Rows")
+                if not isinstance(raw_rows, list):
+                    raise MaestroDataError(
+                        f"Worksheet {self._name!r} page missing 'Rows' list at startRow={start_row}"
+                    )
+                for rec in raw_rows:
+                    if not isinstance(rec, Mapping) or not isinstance(rec.get("Values"), list):
+                        raise MaestroDataError(f"Malformed row in worksheet {self._name!r}")
+                    fetched.append(WorksheetRow(rec["Values"], self._columns))
+        except BaseException:
+            self._try_cancel_query(query_id)
+            raise
 
         self._rows = fetched
         return list(self._rows)
@@ -498,6 +507,22 @@ class Worksheet:
         """Cancel an active worksheet query via ``DELETE /integration/V1/data/worksheet/{id}``."""
         normalized = normalize_handle_id(query_id)
         self._client.request("DELETE", f"{self._client.worksheet_url}/{normalized}")
+
+    def _try_cancel_query(self, query_id: str) -> None:
+        try:
+            self.cancel_query(query_id)
+        except Exception as exc:
+            _LOGGER.debug(
+                "%s",
+                format_event(
+                    "worksheet_query_cancel_failed",
+                    level="DEBUG",
+                    workbook=self._workbook.name,
+                    worksheet=self._name,
+                    query_id=query_id,
+                    error_type=type(exc).__name__,
+                ),
+            )
 
     def upload(
         self,
@@ -521,6 +546,8 @@ class Worksheet:
         serialized_rows: list[list[str]] = []
         for item in raw_target:
             if isinstance(item, WorksheetRow):
+                if self._columns and item.columns != self._columns:
+                    raise MaestroDataError("WorksheetRow columns do not match Worksheet columns")
                 serialized_rows.append(item.to_list())
             else:
                 vals = [_stringify_value(v) for v in item]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import pathlib
 import threading
 import time
@@ -13,7 +14,7 @@ import pytest
 from maestro.auth import BasicAuth
 from maestro.client import MaestroClient, MaestroConfig
 from maestro.data_model import ColumnSchema, DataModel, TableSchema
-from maestro.exceptions import MaestroModelError
+from maestro.exceptions import MaestroHTTPError, MaestroModelError
 from maestro.models import TableRef, WorkbookRef
 
 
@@ -486,3 +487,76 @@ def test_from_workbook_single_connection_fallback_and_missing_column_ids() -> No
         pytest.raises(MaestroModelError, match="missing required column IDs"),
     ):
         DataModel.from_workbook(client2)
+
+
+def test_from_workbook_cancels_query_handle_on_mid_pagination_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Issue #36: DataModel.from_workbook() cancels open QueryID on mid-pagination failure."""
+    deleted_urls: list[str] = []
+    delete_status = 204
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            payload = json.loads(request.read().decode("utf-8"))
+            ws_name = payload["WorkbookParameters"]["WorksheetNames"][0]
+            return httpx.Response(
+                200,
+                json={
+                    "Worksheets": [
+                        {
+                            "Name": ws_name,
+                            "QueryHandle": {"QueryID": f"#q_{ws_name}"},
+                            "TotalRowCount": 4,
+                            "Columns": [
+                                {"Id": "Name"},
+                                {"Id": "Namespace"},
+                                {"Id": "Type"},
+                            ],
+                        }
+                    ]
+                },
+            )
+        if request.method == "DELETE":
+            deleted_urls.append(str(request.url))
+            return httpx.Response(delete_status, text="gone" if delete_status != 204 else "")
+        if int(request.url.params["startRow"]) == 2:
+            return httpx.Response(503, text="service busy")
+        return httpx.Response(
+            200,
+            json={
+                "Rows": [{"Values": ["Part", "Mfg", "Input"]}, {"Values": ["Site", "Mfg", "Input"]}]
+            },
+        )
+
+    cfg = MaestroConfig(
+        base_url="https://maestro.example.com",
+        auth=BasicAuth("u", "p"),
+        max_connections=1,
+    )
+    with (
+        MaestroClient(cfg, transport=httpx.MockTransport(handler)) as client,
+        pytest.raises(MaestroHTTPError) as exc_info,
+    ):
+        DataModel.from_workbook(client, page_size=2)
+
+    assert exc_info.value.status_code == 503
+    assert deleted_urls == [
+        "https://maestro.example.com/integration/V1/data/worksheet/q_DataModel_Tables"
+    ]
+
+    # Failed DELETE never masks primary error and logs DEBUG event
+    deleted_urls.clear()
+    delete_status = 404
+    with (
+        caplog.at_level(logging.DEBUG, logger="maestro.data_model"),
+        MaestroClient(cfg, transport=httpx.MockTransport(handler)) as client,
+        pytest.raises(MaestroHTTPError) as exc_info2,
+    ):
+        DataModel.from_workbook(client, page_size=2)
+
+    assert exc_info2.value.status_code == 503
+    assert deleted_urls == [
+        "https://maestro.example.com/integration/V1/data/worksheet/q_DataModel_Tables"
+    ]
+    assert any("helper_worksheet_cancel_failed" in r.getMessage() for r in caplog.records)
