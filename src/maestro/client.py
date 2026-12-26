@@ -81,8 +81,14 @@ class MaestroConfig:
         normalized = self.base_url.strip().rstrip("/")
         parsed = urlsplit(normalized)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            safe_url = redact_url(self.base_url) or self.base_url
             raise MaestroConfigError(
-                f"base_url must use http:// or https:// with a host, got {self.base_url!r}"
+                f"base_url must use http:// or https:// with a host, got {safe_url!r}"
+            )
+        if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+            raise MaestroConfigError(
+                "base_url must not contain embedded credentials; "
+                "pass BasicAuth or OAuth2ClientCredentialsAuth instead"
             )
         object.__setattr__(self, "base_url", normalized)
 
@@ -328,7 +334,7 @@ class MaestroClient:
         )
 
         if response.status_code == 401 and not retried and self._config.auth.supports_refresh:
-            self._config.auth.invalidate()
+            self._config.auth.invalidate(failed_header=auth_header)
             return self._send_with_auth(
                 method=method,
                 url=url,

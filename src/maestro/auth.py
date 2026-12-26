@@ -15,7 +15,7 @@ from typing import Protocol
 
 import httpx
 
-from maestro.exceptions import MaestroAuthError, MaestroConfigError
+from maestro.exceptions import MaestroAuthError, MaestroConfigError, redact_url
 
 
 class AuthStrategy(Protocol):
@@ -30,8 +30,8 @@ class AuthStrategy(Protocol):
         """Return the ``Authorization`` header value for an outgoing request."""
         ...
 
-    def invalidate(self) -> None:
-        """Invalidate any cached credential/token state."""
+    def invalidate(self, *, failed_header: str | None = None) -> None:
+        """Invalidate cached token state (optionally only when matching ``failed_header``)."""
         ...
 
 
@@ -63,8 +63,9 @@ class BasicAuth:
         del client
         return self._header
 
-    def invalidate(self) -> None:
+    def invalidate(self, *, failed_header: str | None = None) -> None:
         """No-op for static Basic credentials."""
+        del failed_header
 
     def __repr__(self) -> str:
         return f"BasicAuth(username={self._username!r}, password='***')"
@@ -117,9 +118,20 @@ class OAuth2ClientCredentialsAuth:
     def token_url(self) -> str:
         return self._token_url
 
-    def invalidate(self) -> None:
-        """Clear any cached access token so the next request acquires a fresh one."""
+    def invalidate(self, *, failed_header: str | None = None) -> None:
+        """Clear any cached access token so the next request acquires a fresh one.
+
+        When ``failed_header`` is provided, only evicts the cached token if it still
+        matches ``failed_header``, preventing concurrent 401 retries from evicting a
+        fresh token already acquired by another thread.
+        """
         with self._lock:
+            if (
+                failed_header is not None
+                and self._cached_token is not None
+                and f"Bearer {self._cached_token}" != failed_header
+            ):
+                return
             self._cached_token = None
             self._expires_at = 0.0
 
@@ -141,6 +153,7 @@ class OAuth2ClientCredentialsAuth:
             "Authorization": self._basic_header,
             "Content-Type": "application/x-www-form-urlencoded",
         }
+        safe_url = redact_url(self._token_url) or self._token_url
         try:
             response = client.post(
                 self._token_url,
@@ -149,27 +162,39 @@ class OAuth2ClientCredentialsAuth:
             )
         except httpx.HTTPError as exc:
             raise MaestroAuthError(
-                f"OAuth2 token request to {self._token_url} failed: {type(exc).__name__}"
+                f"OAuth2 token request to {safe_url} failed: {type(exc).__name__}"
             ) from exc
 
         if response.status_code != 200:
             raise MaestroAuthError(
-                f"OAuth2 token request to {self._token_url} failed with HTTP {response.status_code}"
+                f"OAuth2 token request to {safe_url} failed with HTTP {response.status_code}",
+                status_code=response.status_code,
+                response_excerpt=response.text,
             )
 
         try:
             payload = response.json()
         except ValueError as exc:
             raise MaestroAuthError(
-                f"OAuth2 token endpoint {self._token_url} returned non-JSON response"
+                f"OAuth2 token endpoint {safe_url} returned non-JSON response",
+                status_code=response.status_code,
+                response_excerpt=response.text,
             ) from exc
 
         if not isinstance(payload, dict):
-            raise MaestroAuthError("OAuth2 token endpoint returned unexpected JSON payload")
+            raise MaestroAuthError(
+                "OAuth2 token endpoint returned unexpected JSON payload",
+                status_code=response.status_code,
+                response_excerpt=response.text,
+            )
 
         token = payload.get("access_token")
         if not isinstance(token, str) or not token.strip():
-            raise MaestroAuthError("OAuth2 token response missing non-empty 'access_token'")
+            raise MaestroAuthError(
+                "OAuth2 token response missing non-empty 'access_token'",
+                status_code=response.status_code,
+                response_excerpt=response.text,
+            )
 
         raw_ttl = payload.get("expires_in")
         if isinstance(raw_ttl, (int, float)) and not isinstance(raw_ttl, bool) and raw_ttl > 0:
@@ -180,7 +205,8 @@ class OAuth2ClientCredentialsAuth:
         return token, ttl
 
     def __repr__(self) -> str:
+        safe_url = redact_url(self._token_url) or self._token_url
         return (
             f"OAuth2ClientCredentialsAuth(client_id={self._client_id!r}, "
-            f"token_url={self._token_url!r}, client_secret='***')"
+            f"token_url={safe_url!r}, client_secret='***')"
         )

@@ -389,3 +389,70 @@ def test_integration_collection_hook_skips_by_default_and_runs_when_selected() -
         [int_item_selected],  # type: ignore[list-item]
     )
     assert int_item_selected.markers == []
+
+
+def test_config_rejects_embedded_userinfo_credentials_without_leaking_secret() -> None:
+    """Issue #37: MaestroConfig rejects embedded credentials in base_url."""
+    with pytest.raises(MaestroConfigError) as exc_info:
+        MaestroConfig(
+            base_url="https://ws_user:leaked-pw-123@maestro.example.com/rapidresponse",
+            auth=BasicAuth("ws_user", "pw"),
+        )
+    assert "leaked-pw-123" not in str(exc_info.value)
+    assert "credentials" in str(exc_info.value).lower()
+
+    # Invalid scheme with embedded credentials also redacts password
+    with pytest.raises(MaestroConfigError) as scheme_exc:
+        MaestroConfig(
+            base_url="ftp://ws_user:leaked-ftp-pw@maestro.example.com",
+            auth=BasicAuth("ws_user", "pw"),
+        )
+    assert "leaked-ftp-pw" not in str(scheme_exc.value)
+
+
+def test_client_concurrent_401_triggers_single_oauth2_refresh() -> None:
+    """Issue #37: concurrent workers receiving 401 on stale token-1 refresh only once."""
+    import concurrent.futures
+    import threading
+
+    barrier = threading.Barrier(2, timeout=5.0)
+    lock = threading.Lock()
+    token_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal token_calls
+        if str(request.url).endswith("/oauth2/token"):
+            with lock:
+                token_calls += 1
+                tok = f"token-{token_calls}"
+            return httpx.Response(200, json={"access_token": tok, "expires_in": 300})
+
+        if request.headers["Authorization"] == "Bearer token-1":
+            # Force both worker threads to experience 401 on token-1 concurrently
+            barrier.wait()
+            return httpx.Response(401, text="expired")
+
+        assert request.headers["Authorization"] == "Bearer token-2"
+        return httpx.Response(200, json={"ok": True})
+
+    cfg = MaestroConfig(
+        base_url="https://maestro.example.com",
+        auth=OAuth2ClientCredentialsAuth(
+            client_id="cid",
+            client_secret="csec",
+            token_url="https://maestro.example.com/oauth2/token",
+        ),
+        max_connections=4,
+    )
+
+    with MaestroClient(cfg, transport=httpx.MockTransport(handler)) as client:
+        # Seed token-1 so both workers start with the same soon-to-expire token
+        client.authenticate()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(client.get_json, client.worksheet_url)
+            f2 = pool.submit(client.get_json, client.worksheet_url)
+            assert f1.result() == {"ok": True}
+            assert f2.result() == {"ok": True}
+
+    # Initial token-1 + exactly ONE refresh to token-2 (no redundant token-3!)
+    assert token_calls == 2

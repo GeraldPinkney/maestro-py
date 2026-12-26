@@ -224,3 +224,41 @@ def test_http_error_summary_edge_cases_and_url_without_method() -> None:
 
     long_list_err = MaestroHTTPError("HTTP 400", response_excerpt='["' + ("x" * 400) + '"]')
     assert "..." in str(long_list_err)
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "expected", "secret"),
+    [
+        (
+            "https://ws_user:super-secret@maestro.example.com/integration/V1/bulk/export",
+            "https://ws_user:REDACTED@maestro.example.com/integration/V1/bulk/export",
+            "super-secret",
+        ),
+        (
+            "https://ws_user:super-secret@maestro.example.com:8443/api?token=tok99&page=1",
+            "https://ws_user:REDACTED@maestro.example.com:8443/api?token=REDACTED&page=1",
+            "super-secret",
+        ),
+        (
+            "https://bare-api-token@maestro.example.com/api",
+            "https://REDACTED@maestro.example.com/api",
+            "bare-api-token",
+        ),
+        (
+            "https://user:secret-v6@[::1]:8443/api",
+            "https://user:REDACTED@[::1]:8443/api",
+            "secret-v6",
+        ),
+    ],
+)
+def test_redact_url_masks_embedded_userinfo_credentials(
+    raw_url: str,
+    expected: str,
+    secret: str,
+) -> None:
+    """Issue #37: redact_url() masks embedded userinfo credentials including IPv6/port URLs."""
+    redacted = redact_url(raw_url)
+    assert redacted == expected
+    assert redacted is not None
+    assert secret not in redacted
+    assert "tok99" not in redacted
