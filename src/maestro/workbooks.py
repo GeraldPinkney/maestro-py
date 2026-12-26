@@ -10,7 +10,9 @@ Aligned with Chapters 18 & 19 of the Kinaxis Maestro Web Services Guide:
 from __future__ import annotations
 
 import concurrent.futures
+import csv
 import datetime
+import io
 import json
 import logging
 import re
@@ -38,7 +40,9 @@ _LOGGER.addHandler(logging.NullHandler())
 
 OutputFormat = Literal["Raw", "Worksheet"]
 
-_ISO_DATE_RE = re.compile(r"\b(19\d\d|20\d\d)[-/](0[1-9]|1[0-2])[-/](0[1-9]|[12]\d|3[01])\b")
+_ISO_DATE_RE = re.compile(r"\b(\d{4})[-/](0[1-9]|1[0-2])[-/](0[1-9]|[12]\d|3[01])\b")
+_FUTURE_SENTINEL_DATE = datetime.date(2099, 12, 31)
+_PAST_SENTINEL_DATE = datetime.date(1970, 1, 1)
 
 DEFAULT_WORKSHEET_PAGE_SIZE = 5_000
 DEFAULT_WORKSHEET_IMPORT_CHUNK = 50_000
@@ -114,24 +118,36 @@ class Cell:
             )
         self._value = _stringify_value(new_value)
 
-    def formatted_value(self, *, today: datetime.date | None = None) -> str:
+    def formatted_value(
+        self,
+        *,
+        today: datetime.date | None = None,
+        date_format: str = "%d-%m-%y",
+    ) -> str:
         """Format cell values for Maestro worksheet upload rules (clock-injectable)."""
         if self.datatype != "Date":
             return self._value
         if self._value == "Undefined":
             return ""
         if self._value == "Future":
-            return "31-12-99"
+            return _FUTURE_SENTINEL_DATE.strftime(date_format)
         if self._value == "Past":
-            return "01-01-70"
+            return _PAST_SENTINEL_DATE.strftime(date_format)
         if self._value == "Today":
             ref_today = today or datetime.datetime.now(datetime.UTC).date()
-            return ref_today.strftime("%d-%m-%y")
+            return ref_today.strftime(date_format)
 
         match = _ISO_DATE_RE.search(self._value)
         if match is not None:
-            year, month, day = match.group(1), match.group(2), match.group(3)
-            return f"{day}-{month}-{year[2:]}"
+            try:
+                parsed = datetime.date(
+                    int(match.group(1)),
+                    int(match.group(2)),
+                    int(match.group(3)),
+                )
+            except ValueError:
+                return self._value
+            return parsed.strftime(date_format)
         return self._value
 
     def __bool__(self) -> bool:
@@ -634,6 +650,16 @@ class Workbook:
                 "worksheet_names must be provided when MaestroConfig.worksheets_script is not set"
             )
 
+        seen_names: set[str] = set()
+        duplicates: list[str] = []
+        for ws_name in resolved_names:
+            if ws_name in seen_names:
+                duplicates.append(ws_name)
+            else:
+                seen_names.add(ws_name)
+        if duplicates:
+            raise MaestroConfigError(f"Duplicate worksheet names are not allowed: {duplicates}")
+
         self._worksheets: list[Worksheet] = [
             Worksheet(
                 client=self._client,
@@ -670,8 +696,14 @@ class Workbook:
                 f"Helper script {script_name!r} returned no worksheet names for "
                 f"{self._workbook.name!r}"
             )
-        names = [part.strip().strip('"').strip("'") for part in raw.split(",")]
-        cleaned = [n for n in names if n]
+        cleaned: list[str] = []
+        for row in csv.reader(io.StringIO(raw), skipinitialspace=True):
+            for part in row:
+                name = part.strip()
+                if len(name) >= 2 and name[0] == name[-1] == "'":
+                    name = name[1:-1].strip()
+                if name:
+                    cleaned.append(name)
         if not cleaned:
             raise MaestroDataError(
                 f"Helper script {script_name!r} returned empty worksheet list for "
@@ -694,7 +726,7 @@ class Workbook:
         if not raw:
             return {}
         try:
-            parsed = json.loads(f"[{raw}]")
+            parsed: Any = json.loads(raw) if raw.startswith("[") else json.loads(f"[{raw}]")
         except ValueError as exc:
             raise MaestroDataError(
                 f"Helper script {script_name!r} returned invalid variable JSON for "
@@ -802,19 +834,13 @@ class Workbook:
             }
 
         workers = max(1, min(self._client.max_connections, len(self._worksheets)))
-        results: dict[str, list[WorksheetRow]] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {
-                pool.submit(
+                ws.name: pool.submit(
                     ws.refresh,
                     page_size=page_size,
                     output_format=output_format,
-                ): ws.name
+                )
                 for ws in self._worksheets
             }
-            for ws in self._worksheets:
-                for fut, ws_name in futures.items():
-                    if ws_name == ws.name:
-                        results[ws_name] = fut.result()
-                        break
-        return results
+            return {ws.name: futures[ws.name].result() for ws in self._worksheets}
