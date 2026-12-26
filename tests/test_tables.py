@@ -509,6 +509,7 @@ def test_datatable_and_datarow_helpers_slicing_validation_and_error_guards(
         dt_err = DataTable(err_client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
         with pytest.raises(MaestroDataError, match="Missing ref BuyerCode") as exc_info:
             dt_err.upload([["P1", "S1"]])
+        assert exc_info.value.details is not None
         assert exc_info.value.details["row_errors"] == [
             {"Row": 0, "Column": -1, "Message": "Missing ref BuyerCode"}
         ]

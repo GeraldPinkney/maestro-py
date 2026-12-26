@@ -12,12 +12,18 @@ repos:
       - id: trailing-whitespace
         exclude: ^tests/fixtures/
 
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.9.6
+  - repo: local
     hooks:
-      - id: ruff
-        args: [--fix]
+      - id: ruff-check
+        name: ruff check (uv.lock pinned)
+        entry: uv run ruff check --fix
+        language: system
+        types_or: [python, pyi]
       - id: ruff-format
+        name: ruff format (uv.lock pinned)
+        entry: uv run ruff format
+        language: system
+        types_or: [python, pyi]
 
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.24.0

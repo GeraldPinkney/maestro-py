@@ -8,6 +8,8 @@ import pathlib
 import subprocess
 import sys
 
+import pytest
+
 from maestro import __version__, cli, logging_utils
 
 
@@ -24,7 +26,9 @@ def test_package_and_cli_import_cleanly_in_fresh_interpreter(repo_root: pathlib.
     assert proc.stderr == ""
 
 
-def test_cli_hello_matches_golden_fixture(capsys, repo_root: pathlib.Path) -> None:
+def test_cli_hello_matches_golden_fixture(
+    capsys: pytest.CaptureFixture[str], repo_root: pathlib.Path
+) -> None:
     rc = cli.main(["hello"])
     assert rc == 0
     captured = capsys.readouterr()
@@ -36,13 +40,13 @@ def test_cli_hello_matches_golden_fixture(capsys, repo_root: pathlib.Path) -> No
         assert captured.out.strip() == "Hello, world!"
 
 
-def test_cli_hello_custom_name(capsys) -> None:
+def test_cli_hello_custom_name(capsys: pytest.CaptureFixture[str]) -> None:
     rc = cli.main(["hello", "--name", "Antigravity"])
     assert rc == 0
     assert capsys.readouterr().out.strip() == "Hello, Antigravity!"
 
 
-def test_cli_no_subcommand_prints_help(capsys) -> None:
+def test_cli_no_subcommand_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
     rc = cli.main([])
     assert rc == 0
     assert "usage:" in capsys.readouterr().out.lower()

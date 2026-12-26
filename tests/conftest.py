@@ -79,6 +79,10 @@ def resolve_live_write_scenario(environ: dict[str, str]) -> ScenarioRef | None:
             "configure a non-production MAESTRO_TEST_SCENARIO (e.g. 'Integration')."
         )
     raw_scope = environ.get("MAESTRO_TEST_SCENARIO_SCOPE", "Public").strip() or "Public"
+    if raw_scope not in {"Public", "Private"}:
+        raise ValueError(
+            f"Invalid MAESTRO_TEST_SCENARIO_SCOPE {raw_scope!r}; expected 'Public' or 'Private'."
+        )
     scope: Scope = "Private" if raw_scope == "Private" else "Public"
     return ScenarioRef(name=name, scope=scope)
 
@@ -113,11 +117,25 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(skip_live)
 
 
+def scrub_ambient_maestro_env(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Remove ambient MAESTRO_* env vars for offline unit tests (keep for integration)."""
+    if "integration" in request.node.keywords:
+        return
+    for key in list(os.environ):
+        if key.startswith("MAESTRO_"):
+            monkeypatch.delenv(key, raising=False)
+
+
 @pytest.fixture(autouse=True)
-def isolated_runtime_env(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Prevent tests from writing logs or state into the repository working tree."""
-    monkeypatch.setenv("APP_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setenv("APP_LOG_PATH", str(tmp_path / "app.log"))
+def isolated_runtime_env(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Isolate offline unit tests from ambient MAESTRO_* environment variables."""
+    scrub_ambient_maestro_env(request, monkeypatch)
 
 
 # --- ResourceWarning session-fail gate ---------------------------------------------
