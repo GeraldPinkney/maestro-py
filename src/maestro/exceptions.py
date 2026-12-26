@@ -37,24 +37,40 @@ _HTTP_STATUS_HINTS: dict[int, str] = {
 
 
 def redact_url(url: str | None) -> str | None:
-    """Return ``url`` with sensitive query-parameter values replaced by ``REDACTED``."""
+    """Return ``url`` with embedded userinfo and sensitive query values redacted."""
     if url is None:
         return None
     parts = urlsplit(url)
-    if not parts.query:
-        return url
-    redacted_pairs: list[tuple[str, str]] = []
     changed = False
-    for key, value in parse_qsl(parts.query, keep_blank_values=True):
-        lowered = key.lower()
-        if any(tok in lowered for tok in _SENSITIVE_QUERY_TOKENS):
-            redacted_pairs.append((key, "REDACTED"))
-            changed = True
+
+    netloc = parts.netloc
+    userinfo, sep, host_port = netloc.rpartition("@")
+    if sep:
+        if ":" in userinfo:
+            user, _, _ = userinfo.partition(":")
+            netloc = f"{user}:REDACTED@{host_port}"
         else:
-            redacted_pairs.append((key, value))
+            netloc = f"REDACTED@{host_port}"
+        changed = True
+
+    query = parts.query
+    if query:
+        redacted_pairs: list[tuple[str, str]] = []
+        query_changed = False
+        for key, value in parse_qsl(query, keep_blank_values=True):
+            lowered = key.lower()
+            if any(tok in lowered for tok in _SENSITIVE_QUERY_TOKENS):
+                redacted_pairs.append((key, "REDACTED"))
+                query_changed = True
+            else:
+                redacted_pairs.append((key, value))
+        if query_changed:
+            query = urlencode(redacted_pairs)
+            changed = True
+
     if not changed:
         return url
-    return urlunsplit(parts._replace(query=urlencode(redacted_pairs)))
+    return urlunsplit(parts._replace(netloc=netloc, query=query))
 
 
 def _truncate_excerpt(excerpt: str | None) -> str | None:

@@ -195,3 +195,78 @@ def test_oauth2_rejects_invalid_config(
             client_secret=client_secret,
             token_url=token_url,
         )
+
+
+def test_oauth2_preserves_status_excerpt_and_redacts_token_url_secrets() -> None:
+    """Issue #37: OAuth2 failures expose status_code/excerpt and redact token_url secrets."""
+    token_url = "https://idp_user:idp-pw@maestro.example.com/oauth2/token?api_key=key-secret-1"
+    auth = OAuth2ClientCredentialsAuth(
+        client_id="cid",
+        client_secret="super-secret",
+        token_url=token_url,
+    )
+
+    assert "idp-pw" not in repr(auth)
+    assert "key-secret-1" not in repr(auth)
+    assert "REDACTED" in repr(auth)
+
+    resp = httpx.Response(401, text='{"Message":"Invalid client credentials"}')
+    with (
+        httpx.Client(transport=httpx.MockTransport(lambda _req: resp)) as client,
+        pytest.raises(MaestroAuthError) as exc_info,
+    ):
+        auth.get_auth_header(client)
+
+    err = exc_info.value
+    assert err.status_code == 401
+    assert err.response_excerpt == '{"Message":"Invalid client credentials"}'
+    assert "Invalid client credentials" in str(err)
+    assert "idp-pw" not in str(err)
+    assert "key-secret-1" not in str(err)
+    assert "super-secret" not in str(err)
+
+    # Non-JSON 200 response also preserves status_code, excerpt, and redacted URL
+    bad_json = httpx.Response(200, text="<html>Bad Gateway</html>")
+    with (
+        httpx.Client(transport=httpx.MockTransport(lambda _req: bad_json)) as client,
+        pytest.raises(MaestroAuthError) as json_exc,
+    ):
+        auth.get_auth_header(client)
+
+    assert json_exc.value.status_code == 200
+    assert "Bad Gateway" in (json_exc.value.response_excerpt or "")
+    assert "idp-pw" not in str(json_exc.value)
+    assert "key-secret-1" not in str(json_exc.value)
+
+
+def test_oauth2_invalidate_with_failed_header_guards_fresh_token() -> None:
+    """Issue #37: invalidate(failed_header=...) skips evicting a newer cached token."""
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"access_token": f"tok-{calls}", "expires_in": 300})
+
+    auth = OAuth2ClientCredentialsAuth(
+        client_id="cid",
+        client_secret="csec",
+        token_url="https://maestro.example.com/oauth2/token",
+    )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert auth.get_auth_header(client) == "Bearer tok-1"
+        # Stale header does NOT evict tok-1
+        auth.invalidate(failed_header="Bearer tok-0")
+        assert auth.get_auth_header(client) == "Bearer tok-1"
+        assert calls == 1
+
+        # Matching header DOES evict tok-1
+        auth.invalidate(failed_header="Bearer tok-1")
+        assert auth.get_auth_header(client) == "Bearer tok-2"
+        assert calls == 2
+
+        # Unconditional invalidate() (no args) still evicts tok-2
+        auth.invalidate()
+        assert auth.get_auth_header(client) == "Bearer tok-3"
+        assert calls == 3
