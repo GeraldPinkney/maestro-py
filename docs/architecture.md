@@ -59,22 +59,24 @@ Dependencies flow strictly downward (acyclic) so lower layers remain pure and in
 | Capability | HTTP Endpoint | Request / Response Notes |
 | :--- | :--- | :--- |
 | OAuth2 Token | `POST /oauth2/token` | `Basic` client credentials, `application/x-www-form-urlencoded`, `grant_type=client_credentials` -> `access_token` |
-| Bulk Export Init | `POST /integration/V1/bulk/export` | JSON `Scenario`, `Table`, `Fields`, `Filter` -> `ExportId`, `TotalRows` |
-| Bulk Export Page | `GET /integration/V1/bulk/export/{export_id}` | Query params `startRow`, `pageSize`, `delimiter=%09`, `finishExport`; returns tab-delimited `Rows` |
-| Bulk Upload | `POST /integration/V1/bulk/upload` + `/{upload_id}/complete` | Batched JSON `Rows: [{"Values": [...]}]` with cross-namespace field qualification (`Namespace::Field`) -> `Results` counts |
-| Bulk Remove | `POST /integration/V1/bulk/remove` + `/{removal_id}/complete` | Same payload contract as bulk upload -> `RemovalId` + `Results` counts |
+| Bulk Export Init | `POST /integration/V1/bulk/export` | JSON `Scenario`, `Table`, cross-namespace-qualified `Fields`, `Filter` -> `ExportId`, `TotalRows` |
+| Bulk Export Page & Cancel | `GET` / `DELETE /integration/V1/bulk/export/{export_id}` | Query params `startRow`, `pageSize`, `delimiter=%09`, `finishExport`; returns backslash-escaped tab-delimited `Rows`; `DELETE` cancels open exports on error |
+| Bulk Upload | `POST /integration/V1/bulk/upload` (+ `/{id}`, `/{id}/complete`, `DELETE /{id}`) | Single-handle sequential chunk staging (`Rows: [{"Values": [...]}]`) with cross-namespace field qualification (`Namespace::Field`), atomic `/complete`, and `DELETE` rollback on staging failure |
+| Bulk Remove | `POST /integration/V1/bulk/remove` (+ `/{id}`, `/{id}/complete`, `DELETE /{id}`) | Same single-handle staging and rollback contract as bulk upload -> `RemovalId` + `Results` counts |
 | Workbook Export Init | `POST /integration/V1/data/workbook` | JSON `Scenario`, `WorkbookParameters` -> per-worksheet `QueryHandle.QueryID`, `TotalRowCount`, `Columns` |
-| Worksheet Page | `GET /integration/V1/data/worksheet` | Properly encoded query params (`queryId`, `workbookName`, `Scope`, `worksheetName`, `startRow`, `pageSize`) -> `Rows` |
-| Worksheet Import | `POST /integration/V1/data/workbook/import` | Chunked `Rows` import -> `Success`, per-worksheet counts & `Errors` |
+| Worksheet Page & Cancel | `GET /integration/V1/data/worksheet` & `DELETE /integration/V1/data/worksheet/{query_id}` | Query params `queryId`, `workbookName`, `workbookScope`, `worksheetName`, `startRow`, `pageSize`, optional `outputFormat` (`Raw`\|`Worksheet`); strictly sequential per-handle paging with `DELETE` cancellation |
+| Worksheet Import | `POST /integration/V1/data/workbook/import` | Chunked `Rows` import (`PreserveDataOrigin`, optional `Columns`) -> `Success`, per-worksheet counts & `Errors` |
 | Script Execution | `POST /integration/V1/script/{scope}/{name}` | URL-encoded script name, JSON parameters body -> `Console`, `Value`, optional `ScriptError` |
 
-> **Wire-format note:** Maestro handle identifiers (`ExportId`, `UploadId`, `RemovalId`, `QueryID`) carry a leading prefix character that must be normalized cleanly in one dedicated helper before constructing follow-up URLs.
+> **Wire-format note:** Maestro handle identifiers (`ExportId`, `UploadId`, `RemovalId`, `QueryID`) carry a leading prefix character (`#`) that is normalized cleanly in one dedicated helper (`normalize_handle_id()`) before constructing follow-up URLs.
 
 ## Concurrency, Pagination & Resource Hygiene
 
-1. **Single client lifecycle:** `MaestroClient` is a context manager (`with MaestroClient(...) as client:`) owning one thread-safe `httpx.Client`. Resources (`DataTable`, `Workbook`, `Worksheet`, `Script`) borrow the client and never instantiate hidden `requests.Session` or `httpx.AsyncClient` instances.
-2. **Bounded concurrent pagination:** Multi-page exports (bulk table and worksheet) fan out page `GET` requests over `concurrent.futures.ThreadPoolExecutor(max_workers=config.max_connections)` using the shared `httpx.Client`, reassembling pages in exact index order. This works seamlessly inside Jupyter notebooks and existing async event loops without calling `asyncio.run()` inside synchronous APIs.
-3. **Exact pagination boundaries:** Page offset math handles `0`, `< page_size`, exact multiples of `page_size`, and trailing partial pages without dropping or duplicating rows, and signals export completion (`finishExport=true`) cleanly.
+1. **Single client lifecycle:** `MaestroClient` is a context manager (`with MaestroClient(...) as client:`) owning one thread-safe `httpx.Client` with optional retry/backoff (`429`/`503` + `Retry-After`) and token-aware concurrent `401` refresh. Resources (`DataTable`, `Workbook`, `Worksheet`, `Script`) borrow the client and never instantiate hidden `requests.Session` or `httpx.AsyncClient` instances.
+2. **Safe pagination & bounded concurrency:**
+   - **Bulk table export (`DataTable.refresh()`):** Fans out non-final pages over `concurrent.futures.ThreadPoolExecutor(max_workers=config.max_connections)` with `finishExport=false`, then fetches the final page last with `finishExport=true` so the handle stays open for all in-flight workers and closes cleanly (canceling via `DELETE` on mid-pagination failure).
+   - **Worksheet export (`Worksheet.refresh()` / `Workbook.refresh()`):** Pages each single `queryId` cursor **strictly sequentially** (required by Maestro's worksheet cursor contract), while `Workbook.refresh()` and `DataModel.from_workbook()` parallelize across distinct worksheet handles. Open queries are canceled via `DELETE /integration/V1/data/worksheet/{query_id}` on error.
+3. **Exact pagination boundaries:** Page offset math handles `0`, `< page_size`, exact multiples of `page_size`, and trailing partial pages without dropping or duplicating rows, skipping `GET` when `TotalRows == 0` / `TotalRowCount == 0`.
 4. **Future async path:** Once the sync surface stabilizes, an idiomatic `AsyncMaestroClient` can share the exact same `models.py`, `exceptions.py`, `data_model.py`, and request/response builders.
 
 ## Write Semantics & Security Invariants

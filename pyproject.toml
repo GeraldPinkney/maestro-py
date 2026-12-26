@@ -4,10 +4,28 @@ version = "0.1.0"
 description = "Modern Python client library for Kinaxis Maestro (formerly RapidResponse)."
 readme = "README.md"
 license = { file = "LICENSE" }
+authors = [{ name = "Gerald Pinkney" }]
+keywords = ["kinaxis", "maestro", "rapidresponse", "supply-chain", "rest-client"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Typing :: Typed",
+]
 requires-python = ">=3.12"
 dependencies = [
   "httpx>=0.27",
 ]
+
+[project.urls]
+Homepage = "https://github.com/GeraldPinkney/maestro-py"
+Repository = "https://github.com/GeraldPinkney/maestro-py"
+Issues = "https://github.com/GeraldPinkney/maestro-py/issues"
+Changelog = "https://github.com/GeraldPinkney/maestro-py/blob/main/CHANGELOG.md"
 
 [project.scripts]
 maestro-py = "maestro.cli:main"

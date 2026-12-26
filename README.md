@@ -180,6 +180,72 @@ maestro-py model describe Mfg::Part --json
 maestro-py model describe Mfg::Part --data-dir ./maestro_model_cache
 ```
 
+## Error Handling
+
+All library exceptions inherit from `MaestroError`:
+
+- `MaestroConfigError` — missing or invalid configuration/environment variables.
+- `MaestroAuthError` — authentication or OAuth2 token acquisition/refresh failures (`.status_code`, `.response_excerpt`).
+- `MaestroHTTPError` — non-2xx HTTP responses (`.status_code`, `.method`, `.url`, `.response_excerpt`) and transport errors.
+- `MaestroScriptError` — Maestro script execution errors returned by `Script.execute()` / `run_script()` (`.code`, `.script_name`, `.script_scope`, `.console`, `.error_location`).
+- `MaestroModelError` — unknown table, column, or reference path during `DataModel` lookup/validation (`.table`, `.field`).
+- `MaestroDataError` — malformed payloads, failed bulk jobs, or invalid row/upload inputs (`.details`).
+
+```python
+from maestro import (
+    MaestroAuthError,
+    MaestroDataError,
+    MaestroError,
+    MaestroHTTPError,
+    MaestroScriptError,
+)
+
+try:
+    rows = parts.refresh()
+except MaestroAuthError as exc:
+    print(f"Authentication failed: {exc}")
+except MaestroHTTPError as exc:
+    print(f"HTTP {exc.status_code} at {exc.url}: {exc}")
+except MaestroScriptError as exc:
+    print(f"Script {exc.script_name} failed ({exc.code}): {exc.message}")
+except MaestroDataError as exc:
+    print(f"Maestro data error: {exc} ({exc.details})")
+except MaestroError as exc:
+    print(f"Unexpected Maestro error: {exc}")
+```
+
+## Logging & Retries
+
+`maestro-py` emits structured debug/diagnostic logs under the `"maestro"` logger hierarchy (`maestro.client`, `maestro.tables`, `maestro.workbooks`, `maestro.data_model`) using a `NullHandler` by default so it never alters your application's root logging configuration. Enable debug output explicitly when diagnosing requests:
+
+```python
+import logging
+
+logging.basicConfig(level=logging.INFO)
+logging.getLogger("maestro.client").setLevel(logging.DEBUG)
+```
+
+Transient `429` responses (plus `503` and transport errors on idempotent `GET`/`HEAD`/`OPTIONS`/`DELETE` requests) can be retried automatically with exponential backoff and `Retry-After` support by setting `max_retries` (defaults to `0`):
+
+```python
+config = MaestroConfig.from_env()  # honors MAESTRO_MAX_RETRIES, MAESTRO_TIMEOUT, MAESTRO_VERIFY_SSL, etc.
+# Or explicitly:
+# config = MaestroConfig(..., max_retries=3, retry_backoff_seconds=0.5)
+```
+
+## Packaged Maestro Helper Assets & Custom Namespaces
+
+The package ships optional Kinaxis Maestro helper artifacts under `src/maestro/data/` (accessible at runtime via `importlib.resources.files("maestro.data")`):
+
+- `KXSHelperREST.wwb` — helper workbook used by `DataModel.from_workbook(client, workbook="KXSHelperREST")` to export live table and field metadata.
+- `GP.GetWorkbook.Worksheets.spt` — helper script used by `Workbook` when discovering worksheets via script execution.
+- `GP.GetWorkbook.Variables.spt` — helper script used for inspecting workbook variable definitions.
+- `Tables.tab` and `Fields.tab` — bundled offline metadata snapshot used by `DataModel.from_package()` and `maestro-py model ...`.
+
+Import `KXSHelperREST.wwb` and the `.spt` scripts into your Maestro environment (e.g. Public scope) if you want to use live `DataModel.from_workbook()` discovery or script-backed workbook introspection.
+
+> **Custom & cross-namespace fields:** Reference tables with explicit namespaces (e.g. `Mfg::Part`, `Custom::MyTable`). When exporting fields that belong to a different namespace than their owning table, `DataTable` automatically emits the namespace-qualified `fieldName` required by Maestro `/integration/V1/bulk/export`.
+
 ## Security & Operational Hygiene
 
 - **Never commit `.env` or live credentials.** Copy [.env.example](.env.example) to a git-ignored `.env` for local opt-in integration tests (`MAESTRO_URL`, `MAESTRO_USERNAME`, `MAESTRO_PASSWORD`, etc.).

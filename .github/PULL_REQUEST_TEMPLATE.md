@@ -18,8 +18,8 @@ Closes #
 ## Verification
 - [ ] `uv run python tests/test_fixture_integrity.py`
 - [ ] `uv run python tests/test_repo_boundary.py`
-- [ ] `uv run ruff check src tests scripts .agents/hooks`
-- [ ] `uv run ruff format --check src tests scripts .agents/hooks`
+- [ ] `uv run ruff check src tests .agents/hooks`
+- [ ] `uv run ruff format --check src tests .agents/hooks`
 - [ ] `uv run mypy src`
 - [ ] `uv run pytest` (0 failed, 0 `ResourceWarning` leaks)
 
