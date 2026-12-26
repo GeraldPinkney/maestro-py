@@ -238,15 +238,17 @@ def test_datatable_upload_and_delete_batching_namespace_qualification_and_errors
     tmp_path: pathlib.Path,
 ) -> None:
     dm = _make_data_model(tmp_path)
-    upload_payloads: list[dict[str, Any]] = []
-    delete_payloads: list[dict[str, Any]] = []
+    upload_init_payloads: list[dict[str, Any]] = []
+    upload_stage_payloads: list[tuple[str, dict[str, Any]]] = []
+    delete_init_payloads: list[dict[str, Any]] = []
+    delete_stage_payloads: list[tuple[str, dict[str, Any]]] = []
     completed_urls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url.endswith("/integration/V1/bulk/upload"):
-            upload_payloads.append(json.loads(request.read().decode("utf-8")))
-            return httpx.Response(200, json={"UploadId": f"#up{len(upload_payloads)}"})
+            upload_init_payloads.append(json.loads(request.read().decode("utf-8")))
+            return httpx.Response(200, json={"UploadId": f"#up{len(upload_init_payloads)}"})
         if "/integration/V1/bulk/upload/" in url and url.endswith("/complete"):
             completed_urls.append(url)
             return httpx.Response(
@@ -254,7 +256,7 @@ def test_datatable_upload_and_delete_batching_namespace_qualification_and_errors
                 json={
                     "Results": {
                         "Status": "Success",
-                        "InsertedRowCount": 2,
+                        "InsertedRowCount": 3,
                         "ModifiedRowCount": 0,
                         "DeleteRowCount": 0,
                         "ErrorRowCount": 0,
@@ -262,9 +264,12 @@ def test_datatable_upload_and_delete_batching_namespace_qualification_and_errors
                     }
                 },
             )
+        if "/integration/V1/bulk/upload/" in url:
+            upload_stage_payloads.append((url, json.loads(request.read().decode("utf-8"))))
+            return httpx.Response(200, json={"UploadId": "#up1"})
         if url.endswith("/integration/V1/bulk/remove"):
-            delete_payloads.append(json.loads(request.read().decode("utf-8")))
-            return httpx.Response(200, json={"RemovalId": f"#rm{len(delete_payloads)}"})
+            delete_init_payloads.append(json.loads(request.read().decode("utf-8")))
+            return httpx.Response(200, json={"RemovalId": f"#rm{len(delete_init_payloads)}"})
         if "/integration/V1/bulk/remove/" in url and url.endswith("/complete"):
             completed_urls.append(url)
             return httpx.Response(
@@ -274,12 +279,15 @@ def test_datatable_upload_and_delete_batching_namespace_qualification_and_errors
                         "Status": "Success",
                         "InsertedRowCount": 0,
                         "ModifiedRowCount": 0,
-                        "DeleteRowCount": 1,
+                        "DeleteRowCount": 3,
                         "ErrorRowCount": 0,
                         "UnchangedRowCount": 0,
                     }
                 },
             )
+        if "/integration/V1/bulk/remove/" in url:
+            delete_stage_payloads.append((url, json.loads(request.read().decode("utf-8"))))
+            return httpx.Response(200, json={"RemovalId": "#rm1"})
         return httpx.Response(404)
 
     scenario = ScenarioRef(name="Integration", scope="Public")
@@ -299,25 +307,35 @@ def test_datatable_upload_and_delete_batching_namespace_qualification_and_errors
             ]
         )
 
-        # Upload in batches of 2 -> 2 batches
+        # Upload 3 rows with batch_size=2 -> 1 init (2 rows), 1 stage (1 row), 1 /complete
         results = dt.upload(batch_size=2)
-        assert len(results) == 2
-        assert all(isinstance(r, BulkOperationResult) and r.is_success for r in results)
-        assert len(upload_payloads) == 2
+        assert len(results) == 1
+        assert isinstance(results[0], BulkOperationResult)
+        assert results[0].is_success is True
+        assert results[0].inserted == 3
+        assert len(upload_init_payloads) == 1
         # Cross-namespace field CustomTag must be qualified as Custom::CustomTag
-        assert upload_payloads[0]["Fields"] == ["Name", "Site.Value", "Custom::CustomTag"]
-        assert upload_payloads[0]["Scenario"] == {"Name": "Integration", "Scope": "Public"}
-        assert len(upload_payloads[0]["Rows"]) == 2
-        assert len(upload_payloads[1]["Rows"]) == 1
-        assert any(u.endswith("/bulk/upload/up1/complete") for u in completed_urls)
-        assert any(u.endswith("/bulk/upload/up2/complete") for u in completed_urls)
+        assert upload_init_payloads[0]["Fields"] == ["Name", "Site.Value", "Custom::CustomTag"]
+        assert upload_init_payloads[0]["Scenario"] == {"Name": "Integration", "Scope": "Public"}
+        assert len(upload_init_payloads[0]["Rows"]) == 2
+        assert len(upload_stage_payloads) == 1
+        assert upload_stage_payloads[0][0].endswith("/integration/V1/bulk/upload/up1")
+        assert upload_stage_payloads[0][1] == {"Rows": [{"Values": ["P3", "S1", "T3"]}]}
+        assert completed_urls == [
+            "https://maestro.example.com/rapidresponse/integration/V1/bulk/upload/up1/complete"
+        ]
 
-        # Delete explicit subset
-        del_results = dt.delete([dt[0]], batch_size=2)
+        # Delete 3 rows with batch_size=2 -> 1 init (2 rows), 1 stage (1 row), 1 /complete
+        del_results = dt.delete(list(dt), batch_size=2)
         assert len(del_results) == 1
-        assert del_results[0].deleted == 1
-        assert delete_payloads[0]["Fields"] == ["Name", "Site.Value", "Custom::CustomTag"]
-        assert any(u.endswith("/bulk/remove/rm1/complete") for u in completed_urls)
+        assert del_results[0].deleted == 3
+        assert len(delete_init_payloads) == 1
+        assert delete_init_payloads[0]["Fields"] == ["Name", "Site.Value", "Custom::CustomTag"]
+        assert len(delete_init_payloads[0]["Rows"]) == 2
+        assert len(delete_stage_payloads) == 1
+        assert delete_stage_payloads[0][0].endswith("/integration/V1/bulk/remove/rm1")
+        assert delete_stage_payloads[0][1] == {"Rows": [{"Values": ["P3", "S1", "T3"]}]}
+        assert completed_urls[-1].endswith("/bulk/remove/rm1/complete")
 
         # Empty upload / delete returns [] cleanly with no extra HTTP calls
         assert dt.upload([]) == []
@@ -658,3 +676,85 @@ def test_datatable_cancel_export_and_mid_pagination_error_cleanup(
         "https://maestro.example.com/rapidresponse/integration/V1/bulk/export/qexp_fail"
     ]
     assert any("bulk_export_cancel_failed" in r.getMessage() for r in caplog.records)
+
+
+def test_datatable_bulk_write_cancels_handle_on_mid_staging_error(
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Issue #38: mid-staging upload/delete errors cancel the handle via DELETE."""
+    dm = _make_data_model(tmp_path)
+    deleted_urls: list[str] = []
+    completed_urls: list[str] = []
+    delete_status = 204
+
+    def failing_stage_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if request.method == "DELETE":
+            deleted_urls.append(url)
+            return httpx.Response(delete_status, text="gone" if delete_status != 204 else "")
+        if url.endswith("/integration/V1/bulk/upload"):
+            return httpx.Response(200, json={"UploadId": "#up_abort"})
+        if url.endswith("/integration/V1/bulk/remove"):
+            return httpx.Response(200, json={"RemovalId": "#rm_abort"})
+        if url.endswith("/complete"):
+            completed_urls.append(url)
+            return httpx.Response(200, json={"Results": {"Status": "Success"}})
+        # Staging chunk 2 fails with 503
+        return httpx.Response(503, text="temporary overload")
+
+    rows = [["P1", "S1"], ["P2", "S1"], ["P3", "S1"]]
+
+    # 1. Upload chunk 2 failure -> DELETE /bulk/upload/up_abort, never /complete
+    with _make_client(failing_stage_handler) as client:
+        dt = DataTable(client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+        with pytest.raises(MaestroHTTPError) as exc_info:
+            dt.upload(rows, batch_size=2)
+
+    assert exc_info.value.status_code == 503
+    assert deleted_urls == [
+        "https://maestro.example.com/rapidresponse/integration/V1/bulk/upload/up_abort"
+    ]
+    assert completed_urls == []
+
+    # 2. Delete chunk 2 failure where DELETE itself returns 404 -> primary 503 preserved + DEBUG log
+    deleted_urls.clear()
+    delete_status = 404
+    with (
+        caplog.at_level(logging.DEBUG, logger="maestro.tables"),
+        _make_client(failing_stage_handler) as client,
+    ):
+        dt = DataTable(client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+        with pytest.raises(MaestroHTTPError) as exc_info2:
+            dt.delete(rows, batch_size=2)
+
+    assert exc_info2.value.status_code == 503
+    assert deleted_urls == [
+        "https://maestro.example.com/rapidresponse/integration/V1/bulk/remove/rm_abort"
+    ]
+    assert completed_urls == []
+    assert any("bulk_write_cancel_failed" in r.getMessage() for r in caplog.records)
+
+    # 3. /complete returning Status='Failure' must NOT issue a redundant DELETE
+    deleted_urls.clear()
+
+    def complete_failure_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if request.method == "DELETE":
+            deleted_urls.append(url)
+            return httpx.Response(204)
+        if url.endswith("/integration/V1/bulk/upload"):
+            return httpx.Response(200, json={"UploadId": "#up_fail"})
+        if url.endswith("/complete"):
+            return httpx.Response(
+                200,
+                json={"Results": {"Status": "Failure", "ErrorRowCount": 1}},
+            )
+        return httpx.Response(200, json={"UploadId": "#up_fail"})
+
+    with _make_client(complete_failure_handler) as client:
+        dt = DataTable(client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+        with pytest.raises(MaestroDataError, match="Failure"):
+            dt.upload(rows, batch_size=2)
+
+    assert deleted_urls == []

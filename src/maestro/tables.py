@@ -555,51 +555,81 @@ class DataTable:
             else calc_optimal_page_size(self._columns, suggested=100_000)
         )
         qualified_fields = self._qualified_fields()
-        results: list[BulkOperationResult] = []
 
-        for start in range(0, len(rows), effective_batch):
-            chunk = rows[start : start + effective_batch]
-            create_payload: dict[str, Any] = {
-                "Scenario": self._scenario.to_api_dict(),
-                "Table": self._schema.ref.to_api_dict(),
-                "Fields": qualified_fields,
-                "Rows": [{"Values": row.to_list()} for row in chunk],
-            }
-            create_resp = self._client.post_json(endpoint_url, json_body=create_payload)
-            raw_handle = create_resp.get(handle_key)
-            if not isinstance(raw_handle, str):
-                raise MaestroDataError(
-                    f"Bulk {operation_name} response missing string {handle_key!r}"
-                )
-            handle_id = normalize_handle_id(raw_handle)
+        # Initialize a single bulk upload/removal handle with the first chunk,
+        # stage remaining chunks sequentially onto that same handle, and commit
+        # atomically once via /complete (Maestro Web Services Guide Ch. 26).
+        first_chunk = rows[:effective_batch]
+        create_payload: dict[str, Any] = {
+            "Scenario": self._scenario.to_api_dict(),
+            "Table": self._schema.ref.to_api_dict(),
+            "Fields": qualified_fields,
+            "Rows": [{"Values": row.to_list()} for row in first_chunk],
+        }
+        create_resp = self._client.post_json(endpoint_url, json_body=create_payload)
+        raw_handle = create_resp.get(handle_key)
+        if not isinstance(raw_handle, str):
+            raise MaestroDataError(f"Bulk {operation_name} response missing string {handle_key!r}")
+        handle_id = normalize_handle_id(raw_handle)
+
+        try:
+            for start in range(effective_batch, len(rows), effective_batch):
+                chunk = rows[start : start + effective_batch]
+                stage_payload: dict[str, Any] = {
+                    "Rows": [{"Values": row.to_list()} for row in chunk],
+                }
+                self._client.post_json(f"{endpoint_url}/{handle_id}", json_body=stage_payload)
 
             complete_resp = self._client.post_json(f"{endpoint_url}/{handle_id}/complete")
-            op_result = BulkOperationResult.from_api_dict(complete_resp)
-            row_errors = _extract_bulk_errors(complete_resp)
-            error_suffix = f": {row_errors[:5]}" if row_errors else ""
-            if op_result.status == "Failure":
-                raise MaestroDataError(
-                    f"Bulk {operation_name} on {self.name} reported Status='Failure' "
-                    f"(error_rows={op_result.errors}){error_suffix}",
-                    details={
-                        "status": op_result.status,
-                        "errors": op_result.errors,
-                        "row_errors": row_errors,
-                    },
-                )
-            if op_result.errors > max_error_rows:
-                raise MaestroDataError(
-                    f"Bulk {operation_name} on {self.name} had {op_result.errors} error row(s) "
-                    f"(max_error_rows={max_error_rows}){error_suffix}",
-                    details={
-                        "status": op_result.status,
-                        "errors": op_result.errors,
-                        "row_errors": row_errors,
-                    },
-                )
-            results.append(op_result)
+        except BaseException:
+            self._try_cancel_write(endpoint_url, handle_id, operation_name)
+            raise
 
-        return results
+        op_result = BulkOperationResult.from_api_dict(complete_resp)
+        row_errors = _extract_bulk_errors(complete_resp)
+        error_suffix = f": {row_errors[:5]}" if row_errors else ""
+        if op_result.status == "Failure":
+            raise MaestroDataError(
+                f"Bulk {operation_name} on {self.name} reported Status='Failure' "
+                f"(error_rows={op_result.errors}){error_suffix}",
+                details={
+                    "status": op_result.status,
+                    "errors": op_result.errors,
+                    "row_errors": row_errors,
+                },
+            )
+        if op_result.errors > max_error_rows:
+            raise MaestroDataError(
+                f"Bulk {operation_name} on {self.name} had {op_result.errors} error row(s) "
+                f"(max_error_rows={max_error_rows}){error_suffix}",
+                details={
+                    "status": op_result.status,
+                    "errors": op_result.errors,
+                    "row_errors": row_errors,
+                },
+            )
+        return [op_result]
+
+    def _try_cancel_write(
+        self,
+        endpoint_url: str,
+        handle_id: str,
+        operation_name: str,
+    ) -> None:
+        try:
+            self._client.request("DELETE", f"{endpoint_url}/{handle_id}")
+        except Exception as exc:
+            _LOGGER.debug(
+                "%s",
+                format_event(
+                    "bulk_write_cancel_failed",
+                    level="DEBUG",
+                    table=self.name,
+                    operation=operation_name,
+                    handle_id=handle_id,
+                    error_type=type(exc).__name__,
+                ),
+            )
 
 
 def _extract_bulk_errors(complete_resp: Mapping[str, Any]) -> list[Any]:
