@@ -325,10 +325,14 @@ def test_env_example_uses_placeholders_and_documents_all_config_vars(
         "MAESTRO_PASSWORD",
         "MAESTRO_CLIENT_ID",
         "MAESTRO_CLIENT_SECRET",
+        "MAESTRO_TOKEN_URL",
+        "MAESTRO_DEFAULT_SCENARIO",
+        "MAESTRO_DEFAULT_SCENARIO_SCOPE",
         "MAESTRO_VERIFY_SSL",
         "MAESTRO_MAX_CONNECTIONS",
         "MAESTRO_CONNECT_TIMEOUT",
         "MAESTRO_READ_TIMEOUT",
+        "MAESTRO_MAX_RETRIES",
         "MAESTRO_WORKSHEETS_SCRIPT",
         "MAESTRO_VARIABLES_SCRIPT",
     )
@@ -456,3 +460,247 @@ def test_client_concurrent_401_triggers_single_oauth2_refresh() -> None:
 
     # Initial token-1 + exactly ONE refresh to token-2 (no redundant token-3!)
     assert token_calls == 2
+
+
+def test_client_sends_default_and_custom_user_agent() -> None:
+    """Issue #39: MaestroClient sends default maestro-py/<version> or custom User-Agent."""
+    seen_agents: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_agents.append(request.headers.get("User-Agent", ""))
+        return httpx.Response(200, json={"ok": True})
+
+    with MaestroClient(_basic_config(), transport=httpx.MockTransport(handler)) as client:
+        client.get_json(client.worksheet_url)
+
+    assert seen_agents == ["maestro-py/0.1.0"]
+
+    custom_cfg = MaestroConfig(
+        base_url="https://maestro.example.com",
+        auth=BasicAuth("u", "p"),
+        user_agent="supply-chain-etl/2.0",
+    )
+    with MaestroClient(custom_cfg, transport=httpx.MockTransport(handler)) as client:
+        client.get_json(client.worksheet_url)
+
+    assert seen_agents[-1] == "supply-chain-etl/2.0"
+
+
+def test_client_retries_429_503_and_transport_errors_with_retry_after_and_backoff(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Issue #39: deterministic retries honor numeric/HTTP-date Retry-After and backoff."""
+    import datetime
+
+    fixed_now = datetime.datetime(2026, 12, 26, 12, 0, 0, tzinfo=datetime.UTC)
+    slept: list[float] = []
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(429, headers={"Retry-After": "2"}, text="rate limited")
+        if attempts == 2:
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "Sat, 26 Dec 2026 12:00:05 GMT"},
+                text="rate limited date",
+            )
+        if attempts == 3:
+            return httpx.Response(503, headers={"Retry-After": "not-a-date"}, text="busy")
+        if attempts == 4:
+            raise httpx.ConnectError("reset", request=request)
+        return httpx.Response(200, json={"ok": True})
+
+    cfg = MaestroConfig(
+        base_url="https://maestro.example.com",
+        auth=BasicAuth("u", "p"),
+        max_retries=4,
+        retry_backoff_seconds=0.5,
+        retry_max_backoff_seconds=10.0,
+    )
+    with (
+        caplog.at_level(logging.DEBUG, logger="maestro.client"),
+        MaestroClient(
+            cfg,
+            transport=httpx.MockTransport(handler),
+            sleep=slept.append,
+            now=lambda: fixed_now,
+        ) as client,
+    ):
+        assert client.get_json(client.worksheet_url) == {"ok": True}
+
+    assert attempts == 5
+    # attempt 0 -> Retry-After: 2s; attempt 1 -> HTTP-date +5s;
+    # attempt 2 -> invalid Retry-After falls back to 0.5 * 2**2 = 2.0s;
+    # attempt 3 -> transport error falls back to 0.5 * 2**3 = 4.0s
+    assert slept == [2.0, 5.0, 2.0, 4.0]
+    assert any("http_retry" in r.getMessage() for r in caplog.records)
+
+
+def test_client_retry_exhaustion_non_retried_statuses_and_post_safety() -> None:
+    """Issue #39: exhausts max_retries cleanly, never retries 4xx, and protects POST mutations."""
+    slept: list[float] = []
+
+    # 1. Exhaustion on 429 raises MaestroHTTPError with 429 hint
+    calls = 0
+
+    def always_429(_req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(429, headers={"Retry-After": "999"}, text="too many")
+
+    cfg = MaestroConfig(
+        base_url="https://maestro.example.com",
+        auth=BasicAuth("u", "p"),
+        max_retries=2,
+        retry_backoff_seconds=0.5,
+        retry_max_backoff_seconds=5.0,
+    )
+    with (
+        MaestroClient(cfg, transport=httpx.MockTransport(always_429), sleep=slept.append) as c,
+        pytest.raises(MaestroHTTPError) as exc_info,
+    ):
+        c.get_json(c.worksheet_url)
+    assert exc_info.value.status_code == 429
+    assert "Rate limit" in str(exc_info.value)
+    assert calls == 3
+    # Clamped at retry_max_backoff_seconds=5.0
+    assert slept == [5.0, 5.0]
+
+    # 2. Never retry 400/401/403/404
+    for status in (400, 401, 403, 404):
+        status_calls = 0
+
+        def _status_handler(_req: httpx.Request, code: int = status) -> httpx.Response:
+            nonlocal status_calls
+            status_calls += 1
+            return httpx.Response(code, text="fail")
+
+        expected_exc = MaestroAuthError if status in {401, 403} else MaestroHTTPError
+        with (
+            MaestroClient(
+                cfg, transport=httpx.MockTransport(_status_handler), sleep=slept.append
+            ) as c,
+            pytest.raises(expected_exc),
+        ):
+            c.get_json(c.worksheet_url)
+        assert status_calls == 1
+
+    # 3. POST must NOT retry on 503 or ConnectError, but DOES retry on 429
+    post_503_calls = 0
+
+    def post_503(_req: httpx.Request) -> httpx.Response:
+        nonlocal post_503_calls
+        post_503_calls += 1
+        return httpx.Response(503, text="unavailable")
+
+    with (
+        MaestroClient(cfg, transport=httpx.MockTransport(post_503), sleep=slept.append) as c,
+        pytest.raises(MaestroHTTPError),
+    ):
+        c.post_json(c.script_url + "/Public/Run", json_body={})
+    assert post_503_calls == 1
+
+    post_conn_calls = 0
+
+    def post_conn(req: httpx.Request) -> httpx.Response:
+        nonlocal post_conn_calls
+        post_conn_calls += 1
+        raise httpx.ConnectError("reset", request=req)
+
+    with (
+        MaestroClient(cfg, transport=httpx.MockTransport(post_conn), sleep=slept.append) as c,
+        pytest.raises(MaestroHTTPError),
+    ):
+        c.post_json(c.script_url + "/Public/Run", json_body={})
+    assert post_conn_calls == 1
+
+    post_429_calls = 0
+
+    def post_429(_req: httpx.Request) -> httpx.Response:
+        nonlocal post_429_calls
+        post_429_calls += 1
+        if post_429_calls == 1:
+            return httpx.Response(429, headers={"Retry-After": "1"}, text="slow down")
+        return httpx.Response(200, json={"Value": "done"})
+
+    slept.clear()
+    with MaestroClient(cfg, transport=httpx.MockTransport(post_429), sleep=slept.append) as c:
+        assert c.post_json(c.script_url + "/Public/Run", json_body={}) == {"Value": "done"}
+    assert post_429_calls == 2
+    assert slept == [1.0]
+
+
+def test_config_retry_validation_and_extended_env_vars() -> None:
+    """Issue #39: validates retry fields and parses extended MAESTRO_* env vars."""
+    with pytest.raises(MaestroConfigError):
+        MaestroConfig(
+            base_url="https://maestro.example.com", auth=BasicAuth("u", "p"), max_retries=-1
+        )
+    with pytest.raises(MaestroConfigError):
+        MaestroConfig(
+            base_url="https://maestro.example.com",
+            auth=BasicAuth("u", "p"),
+            retry_backoff_seconds=-0.1,
+        )
+    with pytest.raises(MaestroConfigError):
+        MaestroConfig(
+            base_url="https://maestro.example.com",
+            auth=BasicAuth("u", "p"),
+            retry_max_backoff_seconds=-1.0,
+        )
+
+    cfg = MaestroConfig.from_env(
+        {
+            "MAESTRO_URL": "https://maestro.example.com",
+            "MAESTRO_AUTH_TYPE": "oauth2",
+            "MAESTRO_CLIENT_ID": "cid",
+            "MAESTRO_CLIENT_SECRET": "csec",
+            "MAESTRO_TOKEN_URL": "https://idp.example.com/oauth2/v2/token",
+            "MAESTRO_DEFAULT_SCENARIO": "Sandbox Plan",
+            "MAESTRO_DEFAULT_SCENARIO_SCOPE": "Private",
+            "MAESTRO_MAX_RETRIES": "3",
+        }
+    )
+    assert isinstance(cfg.auth, OAuth2ClientCredentialsAuth)
+    assert cfg.auth.token_url == "https://idp.example.com/oauth2/v2/token"
+    assert cfg.default_scenario == ScenarioRef("Sandbox Plan", "Private")
+    assert cfg.max_retries == 3
+
+    # Invalid MAESTRO_DEFAULT_SCENARIO_SCOPE fails loudly (no silent fallback)
+    with pytest.raises(MaestroConfigError, match="MAESTRO_DEFAULT_SCENARIO_SCOPE"):
+        MaestroConfig.from_env(
+            {
+                "MAESTRO_URL": "https://maestro.example.com",
+                "MAESTRO_USERNAME": "u",
+                "MAESTRO_PASSWORD": "p",
+                "MAESTRO_DEFAULT_SCENARIO": "Sandbox",
+                "MAESTRO_DEFAULT_SCENARIO_SCOPE": "private",
+            }
+        )
+
+    # Credentialed or invalid MAESTRO_TOKEN_URL fails loudly without leaking secret
+    with pytest.raises(MaestroConfigError) as tok_exc:
+        MaestroConfig.from_env(
+            {
+                "MAESTRO_URL": "https://maestro.example.com",
+                "MAESTRO_AUTH_TYPE": "oauth2",
+                "MAESTRO_CLIENT_ID": "cid",
+                "MAESTRO_CLIENT_SECRET": "csec",
+                "MAESTRO_TOKEN_URL": "https://u:tok-pw-99@idp.example.com/token",
+            }
+        )
+    assert "tok-pw-99" not in str(tok_exc.value)
+
+    with pytest.raises(MaestroConfigError):
+        MaestroConfig.from_env(
+            {
+                "MAESTRO_URL": "https://maestro.example.com",
+                "MAESTRO_AUTH_TYPE": "oauth2",
+                "MAESTRO_CLIENT_ID": "cid",
+                "MAESTRO_CLIENT_SECRET": "csec",
+                "MAESTRO_TOKEN_URL": "ftp://idp.example.com/token",
+            }
+        )

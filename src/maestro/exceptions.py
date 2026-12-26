@@ -32,6 +32,7 @@ _HTTP_STATUS_HINTS: dict[int, str] = {
     404: "The specified endpoint or resource does not exist.",
     405: "The specified HTTP method is not supported by the endpoint.",
     415: "The specified media type is not supported by the endpoint.",
+    429: "Rate limit exceeded; retry after backoff.",
     503: "Kinaxis Maestro service is currently unavailable.",
 }
 
