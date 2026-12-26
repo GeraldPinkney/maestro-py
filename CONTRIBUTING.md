@@ -11,8 +11,8 @@ same quality gates and git conventions.
    uv sync
    uv run python tests/test_fixture_integrity.py
    uv run python tests/test_repo_boundary.py
-   uv run ruff check src tests scripts .agents/hooks
-   uv run ruff format --check src tests scripts .agents/hooks
+   uv run ruff check src tests .agents/hooks
+   uv run ruff format --check src tests .agents/hooks
    uv run mypy src
    uv run pytest
    ```

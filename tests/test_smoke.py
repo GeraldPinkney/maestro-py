@@ -48,8 +48,11 @@ def test_cli_no_subcommand_prints_help(capsys) -> None:
     assert "usage:" in capsys.readouterr().out.lower()
 
 
-def test_version_is_defined() -> None:
-    assert __version__ == "0.1.0"
+def test_version_is_defined(repo_root: pathlib.Path) -> None:
+    import tomllib
+
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert __version__ == pyproject["project"]["version"]
 
 
 def test_logging_utils_formats_and_appends_utc_jsonl(tmp_path: pathlib.Path) -> None:
