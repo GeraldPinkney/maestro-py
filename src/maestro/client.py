@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import datetime
+import email.utils
+import importlib.metadata
 import logging
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Self
+from typing import Any, Self, cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -20,7 +23,7 @@ from maestro.exceptions import (
     redact_url,
 )
 from maestro.logging_utils import format_event
-from maestro.models import ENTERPRISE_DATA_SCENARIO, ScenarioRef
+from maestro.models import ENTERPRISE_DATA_SCENARIO, VALID_SCOPES, ScenarioRef, Scope
 
 _LOGGER = logging.getLogger("maestro.client")
 _LOGGER.addHandler(logging.NullHandler())
@@ -30,6 +33,61 @@ _WORKBOOK_PATH = "/integration/V1/data/workbook"
 _WORKSHEET_PATH = "/integration/V1/data/worksheet"
 _SCRIPT_PATH = "/integration/V1/script"
 _OAUTH2_PATH = "/oauth2/token"
+
+_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+_FALLBACK_VERSION = "0.1.0"
+
+
+def _resolve_default_user_agent() -> str:
+    try:
+        version = importlib.metadata.version("maestro-py")
+    except importlib.metadata.PackageNotFoundError:  # pragma: no cover
+        version = _FALLBACK_VERSION
+    return f"maestro-py/{version}"
+
+
+def _validate_http_url(raw_url: str, *, field_name: str, strip_trailing_slash: bool) -> str:
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        raise MaestroConfigError(f"{field_name} must be a non-empty HTTP(S) URL")
+    normalized = raw_url.strip().rstrip("/") if strip_trailing_slash else raw_url.strip()
+    parsed = urlsplit(normalized)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        safe_url = redact_url(raw_url) or raw_url
+        raise MaestroConfigError(
+            f"{field_name} must use http:// or https:// with a host, got {safe_url!r}"
+        )
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise MaestroConfigError(
+            f"{field_name} must not contain embedded credentials; "
+            "pass BasicAuth or OAuth2ClientCredentialsAuth instead"
+        )
+    return normalized
+
+
+def _parse_retry_after(
+    header_value: str | None,
+    *,
+    now_utc: datetime.datetime,
+) -> float | None:
+    if not header_value or not header_value.strip():
+        return None
+    raw = header_value.strip()
+    try:
+        seconds = float(raw)
+        if seconds >= 0.0:
+            return seconds
+        return 0.0
+    except ValueError:
+        pass
+    try:
+        target = email.utils.parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        return None
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=datetime.UTC)
+    else:
+        target = target.astimezone(datetime.UTC)
+    return max(0.0, (target - now_utc).total_seconds())
 
 
 def _parse_bool_env(raw: str | None, *, default: bool, name: str) -> bool:
@@ -74,22 +132,17 @@ class MaestroConfig:
     verify_ssl: bool = True
     worksheets_script: str | None = None
     variables_script: str | None = None
+    max_retries: int = 0
+    retry_backoff_seconds: float = 0.5
+    retry_max_backoff_seconds: float = 60.0
+    user_agent: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.base_url, str) or not self.base_url.strip():
-            raise MaestroConfigError("base_url must be a non-empty HTTP(S) URL")
-        normalized = self.base_url.strip().rstrip("/")
-        parsed = urlsplit(normalized)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            safe_url = redact_url(self.base_url) or self.base_url
-            raise MaestroConfigError(
-                f"base_url must use http:// or https:// with a host, got {safe_url!r}"
-            )
-        if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
-            raise MaestroConfigError(
-                "base_url must not contain embedded credentials; "
-                "pass BasicAuth or OAuth2ClientCredentialsAuth instead"
-            )
+        normalized = _validate_http_url(
+            self.base_url,
+            field_name="base_url",
+            strip_trailing_slash=True,
+        )
         object.__setattr__(self, "base_url", normalized)
 
         if self.max_connections < 1:
@@ -98,6 +151,12 @@ class MaestroConfig:
             raise MaestroConfigError("connect_timeout must be > 0")
         if self.read_timeout <= 0:
             raise MaestroConfigError("read_timeout must be > 0")
+        if self.max_retries < 0:
+            raise MaestroConfigError("max_retries must be >= 0")
+        if self.retry_backoff_seconds < 0:
+            raise MaestroConfigError("retry_backoff_seconds must be >= 0")
+        if self.retry_max_backoff_seconds < 0:
+            raise MaestroConfigError("retry_max_backoff_seconds must be >= 0")
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> MaestroConfig:
@@ -116,15 +175,39 @@ class MaestroConfig:
                 password=env.get("MAESTRO_PASSWORD", ""),
             )
         elif auth_type == "oauth2":
+            raw_token_url = env.get("MAESTRO_TOKEN_URL", "").strip()
+            token_url = (
+                _validate_http_url(
+                    raw_token_url,
+                    field_name="MAESTRO_TOKEN_URL",
+                    strip_trailing_slash=False,
+                )
+                if raw_token_url
+                else f"{normalized_url}{_OAUTH2_PATH}"
+            )
             auth = OAuth2ClientCredentialsAuth(
                 client_id=env.get("MAESTRO_CLIENT_ID", ""),
                 client_secret=env.get("MAESTRO_CLIENT_SECRET", ""),
-                token_url=f"{normalized_url}{_OAUTH2_PATH}",
+                token_url=token_url,
             )
         else:
             raise MaestroConfigError(
                 f"Unsupported MAESTRO_AUTH_TYPE {auth_type!r}; expected 'basic' or 'oauth2'"
             )
+
+        raw_scenario = env.get("MAESTRO_DEFAULT_SCENARIO", "").strip()
+        raw_scope = env.get("MAESTRO_DEFAULT_SCENARIO_SCOPE", "").strip()
+        if raw_scope and raw_scope not in VALID_SCOPES:
+            valid = ", ".join(sorted(VALID_SCOPES))
+            raise MaestroConfigError(
+                f"Invalid MAESTRO_DEFAULT_SCENARIO_SCOPE {raw_scope!r}; expected one of {{{valid}}}"
+            )
+        if raw_scenario or raw_scope:
+            scenario_name = raw_scenario or ENTERPRISE_DATA_SCENARIO.name
+            scenario_scope = cast(Scope, raw_scope or ENTERPRISE_DATA_SCENARIO.scope)
+            default_scenario = ScenarioRef(name=scenario_name, scope=scenario_scope)
+        else:
+            default_scenario = ENTERPRISE_DATA_SCENARIO
 
         worksheets_script = env.get("MAESTRO_WORKSHEETS_SCRIPT", "").strip() or None
         variables_script = env.get("MAESTRO_VARIABLES_SCRIPT", "").strip() or None
@@ -132,6 +215,7 @@ class MaestroConfig:
         return cls(
             base_url=normalized_url,
             auth=auth,
+            default_scenario=default_scenario,
             max_connections=_parse_int_env(
                 env.get("MAESTRO_MAX_CONNECTIONS"),
                 default=8,
@@ -154,6 +238,11 @@ class MaestroConfig:
             ),
             worksheets_script=worksheets_script,
             variables_script=variables_script,
+            max_retries=_parse_int_env(
+                env.get("MAESTRO_MAX_RETRIES"),
+                default=0,
+                name="MAESTRO_MAX_RETRIES",
+            ),
         )
 
 
@@ -165,8 +254,19 @@ class MaestroClient:
         config: MaestroConfig,
         *,
         transport: httpx.BaseTransport | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        now: Callable[[], datetime.datetime] | None = None,
     ) -> None:
         self._config = config
+        self._sleep = sleep
+        self._now: Callable[[], datetime.datetime] = (
+            now if now is not None else lambda: datetime.datetime.now(datetime.UTC)
+        )
+        self._user_agent = (
+            config.user_agent.strip()
+            if config.user_agent and config.user_agent.strip()
+            else _resolve_default_user_agent()
+        )
         timeout = httpx.Timeout(
             timeout=config.read_timeout,
             connect=config.connect_timeout,
@@ -264,15 +364,34 @@ class MaestroClient:
         params: Mapping[str, str | int] | None = None,
         json_body: Any | None = None,
     ) -> httpx.Response:
-        """Send an authenticated HTTP request with one-shot 401 refresh for OAuth2."""
+        """Send an authenticated HTTP request with one-shot 401 refresh and optional retries."""
         self._ensure_open()
         return self._send_with_auth(
             method=method,
             url=url,
             params=params,
             json_body=json_body,
-            retried=False,
+            auth_retried=False,
+            attempt=0,
         )
+
+    def _compute_retry_delay(
+        self,
+        *,
+        attempt: int,
+        retry_after_header: str | None = None,
+    ) -> float:
+        now_utc = self._now().astimezone(datetime.UTC)
+        parsed = _parse_retry_after(retry_after_header, now_utc=now_utc)
+        if parsed is not None:
+            return min(parsed, self._config.retry_max_backoff_seconds)
+        backoff = self._config.retry_backoff_seconds * (2**attempt)
+        return min(backoff, self._config.retry_max_backoff_seconds)
+
+    def _can_retry_status(self, method: str, status_code: int) -> bool:
+        if status_code == 429:
+            return True
+        return status_code == 503 and method.upper() in _IDEMPOTENT_METHODS
 
     def _send_with_auth(
         self,
@@ -281,12 +400,14 @@ class MaestroClient:
         url: str,
         params: Mapping[str, str | int] | None,
         json_body: Any | None,
-        retried: bool,
+        auth_retried: bool,
+        attempt: int,
     ) -> httpx.Response:
         auth_header = self._config.auth.get_auth_header(self._http)
         headers: dict[str, str] = {
             "Authorization": auth_header,
             "Accept": "application/json",
+            "User-Agent": self._user_agent,
         }
         if json_body is not None:
             headers["Content-Type"] = "application/json"
@@ -314,6 +435,33 @@ class MaestroClient:
                     duration_ms=elapsed_ms,
                 ),
             )
+            if (
+                isinstance(exc, httpx.TransportError)
+                and method.upper() in _IDEMPOTENT_METHODS
+                and attempt < self._config.max_retries
+            ):
+                delay = self._compute_retry_delay(attempt=attempt)
+                _LOGGER.debug(
+                    "%s",
+                    format_event(
+                        "http_retry",
+                        level="DEBUG",
+                        method=method,
+                        url=safe_url,
+                        attempt=attempt + 1,
+                        delay_seconds=delay,
+                        reason=type(exc).__name__,
+                    ),
+                )
+                self._sleep(delay)
+                return self._send_with_auth(
+                    method=method,
+                    url=url,
+                    params=params,
+                    json_body=json_body,
+                    auth_retried=auth_retried,
+                    attempt=attempt + 1,
+                )
             raise MaestroHTTPError(
                 f"HTTP transport error ({type(exc).__name__})",
                 method=method,
@@ -333,14 +481,44 @@ class MaestroClient:
             ),
         )
 
-        if response.status_code == 401 and not retried and self._config.auth.supports_refresh:
+        if response.status_code == 401 and not auth_retried and self._config.auth.supports_refresh:
             self._config.auth.invalidate(failed_header=auth_header)
             return self._send_with_auth(
                 method=method,
                 url=url,
                 params=params,
                 json_body=json_body,
-                retried=True,
+                auth_retried=True,
+                attempt=attempt,
+            )
+
+        if attempt < self._config.max_retries and self._can_retry_status(
+            method, response.status_code
+        ):
+            delay = self._compute_retry_delay(
+                attempt=attempt,
+                retry_after_header=response.headers.get("Retry-After"),
+            )
+            _LOGGER.debug(
+                "%s",
+                format_event(
+                    "http_retry",
+                    level="DEBUG",
+                    method=method,
+                    url=safe_url,
+                    attempt=attempt + 1,
+                    delay_seconds=delay,
+                    reason=f"HTTP_{response.status_code}",
+                ),
+            )
+            self._sleep(delay)
+            return self._send_with_auth(
+                method=method,
+                url=url,
+                params=params,
+                json_body=json_body,
+                auth_retried=auth_retried,
+                attempt=attempt + 1,
             )
 
         if response.status_code in {401, 403}:
