@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import pathlib
 
 import httpx
@@ -301,6 +302,49 @@ def test_live_write_scenario_guard_blocks_enterprise_data() -> None:
             {"MAESTRO_ALLOW_LIVE_WRITES": "1", "MAESTRO_TEST_SCENARIO": "  enterprise data  "}
         )
 
+    private_scenario = resolve_live_write_scenario(
+        {
+            "MAESTRO_ALLOW_LIVE_WRITES": "1",
+            "MAESTRO_TEST_SCENARIO": "Sandbox",
+            "MAESTRO_TEST_SCENARIO_SCOPE": "Private",
+        }
+    )
+    assert private_scenario == ScenarioRef("Sandbox", "Private")
+
+    for bad_scope in ("private", "public", "Global", "Invalid"):
+        with pytest.raises(ValueError, match="MAESTRO_TEST_SCENARIO_SCOPE"):
+            resolve_live_write_scenario(
+                {
+                    "MAESTRO_ALLOW_LIVE_WRITES": "1",
+                    "MAESTRO_TEST_SCENARIO": "Integration",
+                    "MAESTRO_TEST_SCENARIO_SCOPE": bad_scope,
+                }
+            )
+
+
+def test_isolated_runtime_env_scrubs_ambient_maestro_vars_for_unit_tests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #42: non-integration tests scrub ambient MAESTRO_* vars; integration keeps them."""
+    from types import SimpleNamespace
+
+    from conftest import scrub_ambient_maestro_env
+
+    monkeypatch.setenv("MAESTRO_URL", "https://ambient.example.com")
+    monkeypatch.setenv("MAESTRO_USERNAME", "ambient-user")
+    monkeypatch.setenv("UNRELATED_TEST_VAR", "keep-me")
+
+    integration_request = SimpleNamespace(node=SimpleNamespace(keywords={"integration": True}))
+    scrub_ambient_maestro_env(integration_request, monkeypatch)  # type: ignore[arg-type]
+    assert os.environ["MAESTRO_URL"] == "https://ambient.example.com"
+    assert os.environ["MAESTRO_USERNAME"] == "ambient-user"
+
+    unit_request = SimpleNamespace(node=SimpleNamespace(keywords={}))
+    scrub_ambient_maestro_env(unit_request, monkeypatch)  # type: ignore[arg-type]
+    assert "MAESTRO_URL" not in os.environ
+    assert "MAESTRO_USERNAME" not in os.environ
+    assert os.environ["UNRELATED_TEST_VAR"] == "keep-me"
+
 
 def test_env_example_uses_placeholders_and_documents_all_config_vars(
     repo_root: pathlib.Path,
@@ -383,7 +427,10 @@ def test_integration_collection_hook_skips_by_default_and_runs_when_selected() -
 
     int_item = _DummyItem({"integration"})
     unit_item = _DummyItem(set())
-    pytest_collection_modifyitems(_cfg(""), [int_item, unit_item])  # type: ignore[arg-type]
+    pytest_collection_modifyitems(
+        _cfg(""),  # type: ignore[arg-type]
+        [int_item, unit_item],  # type: ignore[list-item]
+    )
     assert len(int_item.markers) == 1
     assert unit_item.markers == []
 

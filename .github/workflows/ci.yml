@@ -50,7 +50,43 @@ jobs:
         run: uv run ruff format --check src tests .agents/hooks
 
       - name: Type check (mypy)
-        run: uv run mypy src
+        run: uv run mypy src tests .agents/hooks
+
+      - name: Build & verify wheel packaging
+        shell: bash
+        run: |
+          uv run python - <<'PY'
+          import subprocess
+          import tempfile
+          import zipfile
+          from pathlib import Path
+
+          expected_entries = {
+              "maestro/py.typed",
+              "maestro/data/Fields.tab",
+              "maestro/data/GP.GetWorkbook.Variables.spt",
+              "maestro/data/GP.GetWorkbook.Worksheets.spt",
+              "maestro/data/KXSHelperREST.wwb",
+              "maestro/data/Tables.tab",
+          }
+
+          with tempfile.TemporaryDirectory() as tmpdir:
+              subprocess.run(
+                  ["uv", "build", "--wheel", "--out-dir", tmpdir],
+                  check=True,
+              )
+              wheels = list(Path(tmpdir).glob("*.whl"))
+              assert len(wheels) == 1, f"Expected 1 wheel, found {wheels}"
+              with zipfile.ZipFile(wheels[0]) as zf:
+                  names = set(zf.namelist())
+              missing = sorted(expected_entries - names)
+              assert not missing, f"Missing required wheel entries: {missing}"
+              leaked = sorted(
+                  n for n in names if n.startswith("tests/") or Path(n).name.startswith(".env")
+              )
+              assert not leaked, f"Unexpected non-package files in wheel: {leaked}"
+              print(f"Verified wheel {wheels[0].name} ({len(names)} entries)")
+          PY
 
       - name: Tests & coverage (pytest)
         run: >-
