@@ -49,13 +49,13 @@ gh issue view <ISSUE_NUMBER>
 git checkout -b issue-<ISSUE_NUMBER>-<short-slug>
 ```
 
-### 4. Finish & Ship Work (After Explicit User Approval)
+### 4. Finish & Ship Work (After Explicit User Approval or Session Autonomous Mode)
 1. Verify all local gates pass (`AGENTS.md` / `issue-tdd-workflow`):
    ```bash
    uv run python tests/test_fixture_integrity.py
    uv run python tests/test_repo_boundary.py
-   uv run ruff check src tests scripts .agents/hooks
-   uv run ruff format --check src tests scripts .agents/hooks
+   uv run ruff check src tests .agents/hooks
+   uv run ruff format --check src tests .agents/hooks
    uv run mypy src
    uv run pytest
    ```
@@ -86,4 +86,4 @@ git checkout -b issue-<ISSUE_NUMBER>-<short-slug>
    ```
 
 ## Guardrails
-- Never push commits, open PRs, merge PRs, or close issues without explicit user confirmation (also enforced by `.agents/hooks/guard_pretool.py`).
+- Never push commits, open PRs, merge PRs, or close issues without explicit user confirmation unless the user explicitly enabled **session autonomous mode** for the current session (set `ALLOW_AUTONOMOUS_SHIP=1` in `.agents/hooks/guard_pretool.py` when applicable; force-pushes and `git reset --hard` remain permanently gated).

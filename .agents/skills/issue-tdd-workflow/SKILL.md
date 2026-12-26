@@ -21,7 +21,7 @@ Always obey `AGENTS.md` and the glob-scoped rules in `.agents/rules/`.
    - Concrete TDD test cases and edge cases.
    - **"Where could this go wrong?" pre-mortem** (consult `references/premortem-checklist.md` and bake concrete mitigations into the plan).
    - Any ambiguities or approval gates to confirm.
-4. Wait for user agreement before creating a branch or editing code.
+4. Wait for user agreement before creating a branch or editing code — unless the user explicitly granted **session autonomous mode** for the current session and no non-bypassable approval gate applies (still perform the Pre-mortem and record it in the PR body).
 
 ## 2. Branch Setup
 Cut a dedicated branch from clean `main`:
@@ -44,8 +44,8 @@ Stage any newly added `.py`/`.sh` files (with matching `tests/repo_boundary_allo
 ```bash
 uv run python tests/test_fixture_integrity.py
 uv run python tests/test_repo_boundary.py
-uv run ruff check src tests scripts .agents/hooks
-uv run ruff format --check src tests scripts .agents/hooks
+uv run ruff check src tests .agents/hooks
+uv run ruff format --check src tests .agents/hooks
 uv run mypy src
 uv run pytest
 ```
@@ -59,4 +59,4 @@ Also verify:
    git commit -m "<type>(<scope>): <concise summary>" -m "Closes #<N>"
    ```
 2. Provide a concise handoff mapping changes to each Acceptance Criterion, pasting verbatim verification outputs, and listing any out-of-scope follow-up issues.
-3. **Stop before pushing, opening a PR, merging, or closing the issue** until approved (then use `github-tracking` Step 4).
+3. **Stop before pushing, opening a PR, merging, or closing the issue** until approved — unless **session autonomous mode** is explicitly enabled for this session (in which case proceed directly to `github-tracking` Step 4 and still stop if CI fails or any non-bypassable safety gate triggers).

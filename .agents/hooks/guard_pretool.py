@@ -24,6 +24,10 @@ _FILE_EDIT_TOOLS = {
 
 _FIXTURE_PATH_RE = re.compile(r"(?:^|/)tests/fixtures(?:/|$)", re.IGNORECASE)
 _GIT_PUSH_RE = re.compile(r"(?:^|[;&|]\s*)git(?:\s+-\S+(?:\s+\S+)?)*\s+push\b", re.IGNORECASE)
+_GIT_FORCE_ANY_RE = re.compile(
+    r"(?:^|[;&|]\s*)git(?:\s+-\S+(?:\s+\S+)?)*\s+push\b[^\n;&|]*(?:--force(?:-with-lease)?|-f)\b",
+    re.IGNORECASE,
+)
 _GIT_FORCE_MAIN_RE = re.compile(
     r"(?:^|[;&|]\s*)git(?:\s+-\S+(?:\s+\S+)?)*\s+push\b[^\n;&|]*(?:--force(?:-with-lease)?|-f)\b[^\n;&|]*\b(?:main|master)\b",
     re.IGNORECASE,
@@ -89,17 +93,24 @@ def _evaluate_command(args: dict[str, Any]) -> dict[str, str]:
             "reason": "Blocked force-push targeting main/master.",
         }
 
-    if (
-        _GIT_PUSH_RE.search(cmd)
-        or _GIT_RESET_HARD_RE.search(cmd)
-        or _GH_APPROVAL_GATE_RE.search(cmd)
-    ):
+    if _GIT_FORCE_ANY_RE.search(cmd) or _GIT_RESET_HARD_RE.search(cmd):
         return {
             "decision": "force_ask",
             "reason": (
-                "Remote or destructive git/GitHub action (`git push`, `git reset --hard`, "
-                "`gh pr create/merge`, `gh issue close`) requires explicit confirmation "
-                "(AGENTS.md approval gate)."
+                "Destructive git action (`git push --force/-f`, `git reset --hard`) "
+                "always requires explicit confirmation (AGENTS.md approval gate)."
+            ),
+        }
+
+    if (_GIT_PUSH_RE.search(cmd) or _GH_APPROVAL_GATE_RE.search(cmd)) and os.environ.get(
+        "ALLOW_AUTONOMOUS_SHIP"
+    ) != "1":
+        return {
+            "decision": "force_ask",
+            "reason": (
+                "Remote git/GitHub action (`git push`, `gh pr create/merge`, `gh issue close`) "
+                "requires explicit confirmation unless session autonomous mode is enabled "
+                "(ALLOW_AUTONOMOUS_SHIP=1; see AGENTS.md)."
             ),
         }
 

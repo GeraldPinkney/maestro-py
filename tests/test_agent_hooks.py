@@ -127,10 +127,55 @@ def test_guard_denies_force_push_to_main(cmd: str) -> None:
         "gh issue close 1",
     ],
 )
-def test_guard_forces_approval_on_remote_or_destructive_commands(cmd: str) -> None:
+def test_guard_forces_approval_on_remote_or_destructive_commands(
+    cmd: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ALLOW_AUTONOMOUS_SHIP", raising=False)
     guard = _load_guard_module()
     result = guard.evaluate({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
     assert result["decision"] == "force_ask"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git push -u origin issue-1-feature",
+        "gh pr create --base main --head issue-1",
+        "gh pr merge 2 --rebase --delete-branch",
+        "gh issue close 1",
+    ],
+)
+def test_guard_allows_non_destructive_shipping_when_autonomous_session_enabled(
+    cmd: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ALLOW_AUTONOMOUS_SHIP", "1")
+    guard = _load_guard_module()
+    result = guard.evaluate({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert result == {"decision": "allow"}
+
+
+@pytest.mark.parametrize(
+    ("cmd", "expected"),
+    [
+        ("git push --force origin main", "deny"),
+        ("git push -f origin master", "deny"),
+        ("git push --force-with-lease origin issue-1-feature", "force_ask"),
+        ("git push --force origin issue-1-feature", "force_ask"),
+        ("git push -f origin issue-1-feature", "force_ask"),
+        ("git reset --hard HEAD~1", "force_ask"),
+    ],
+)
+def test_guard_still_blocks_force_push_and_reset_hard_in_autonomous_mode(
+    cmd: str,
+    expected: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ALLOW_AUTONOMOUS_SHIP", "1")
+    guard = _load_guard_module()
+    result = guard.evaluate({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}})
+    assert result["decision"] == expected
 
 
 @pytest.mark.parametrize(
