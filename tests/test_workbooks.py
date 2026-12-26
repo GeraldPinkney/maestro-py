@@ -660,3 +660,95 @@ def test_worksheet_upload_rejects_mismatched_worksheet_row_columns() -> None:
             ws.upload([mismatched])
 
     assert import_called is False
+
+
+def test_workbook_discovery_handles_commas_json_arrays_and_rejects_duplicates() -> None:
+    """Issue #40: CSV worksheet parsing, bracketed JSON variable arrays, and duplicate guard."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "/integration/V1/script/Public/GP.GetWorkbook.Worksheets" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "Console": "",
+                    "Value": '"Supply, Demand & Inventory", "Planner\'s View", \'Legacy Sheet\'',
+                },
+            )
+        if "/integration/V1/script/Public/GP.GetWorkbook.Variables" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "Console": "",
+                    "Value": (
+                        '[{"name": "customer", "defaultValue": "eBikes.com"}, '
+                        '{"name": "horizon", "defaultValue": 12}]'
+                    ),
+                },
+            )
+        return httpx.Response(200, json={})
+
+    with _make_client(
+        handler,
+        worksheets_script="GP.GetWorkbook.Worksheets",
+        variables_script="GP.GetWorkbook.Variables",
+    ) as client:
+        wb = Workbook(client, "Orders")
+        assert [ws.name for ws in wb] == [
+            "Supply, Demand & Inventory",
+            "Planner's View",
+            "Legacy Sheet",
+        ]
+        assert wb.variable_values == {"customer": "eBikes.com", "horizon": 12}
+
+        with pytest.raises(MaestroConfigError, match="Duplicate worksheet"):
+            Workbook(client, "Orders", worksheet_names=["SheetA", "SheetB", "SheetA"])
+
+
+def test_cell_formatted_value_supports_custom_date_format_and_wider_years() -> None:
+    """Issue #40: configurable date_format, 4-digit years, and invalid calendar date safety."""
+    fixed_today = datetime.date(2026, 3, 9)
+
+    assert (
+        Cell("2150-06-15", "Date", "Due", "Due", True).formatted_value(
+            today=fixed_today, date_format="%Y-%m-%d"
+        )
+        == "2150-06-15"
+    )
+    assert (
+        Cell("9999-12-31", "Date", "Due", "Due", True).formatted_value(
+            today=fixed_today, date_format="%Y-%m-%d"
+        )
+        == "9999-12-31"
+    )
+    assert (
+        Cell("2026-03-09", "Date", "Due", "Due", True).formatted_value(
+            today=fixed_today, date_format="%m-%d-%y"
+        )
+        == "03-09-26"
+    )
+    assert (
+        Cell("Future", "Date", "Due", "Due", True).formatted_value(
+            today=fixed_today, date_format="%Y-%m-%d"
+        )
+        == "2099-12-31"
+    )
+    assert (
+        Cell("Past", "Date", "Due", "Due", True).formatted_value(
+            today=fixed_today, date_format="%Y-%m-%d"
+        )
+        == "1970-01-01"
+    )
+    assert (
+        Cell("Today", "Date", "Due", "Due", True).formatted_value(
+            today=fixed_today, date_format="%Y-%m-%d"
+        )
+        == "2026-03-09"
+    )
+    # Invalid calendar date passes through untouched rather than crashing
+    assert (
+        Cell("2026-02-30", "Date", "Due", "Due", True).formatted_value(
+            today=fixed_today, date_format="%d-%m-%y"
+        )
+        == "2026-02-30"
+    )
