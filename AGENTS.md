@@ -21,14 +21,14 @@ uv run pytest
 2. **Golden fixtures are byte-identical contracts.** Never modify files under `tests/fixtures/` without explicit owner approval. Integrity is pinned in `tests/fixture_checksums.sha256` and verified by `tests/test_fixture_integrity.py`.
 3. **Every tracked `.py`/`.sh` file must be classified** in `tests/repo_boundary_allowlist.json` (role, owner, reason) in the same commit; no stray `.py`/`.sh` at the repository root.
 4. **Never weaken tests.** Never skip, `xfail`, delete, or loosen existing assertions to get green. `0 failed` and `0 ResourceWarning` leaks (enforced by `tests/conftest.py`) are mandatory.
-5. **Approval gates (always ask first):** New dependencies, public API/schema/architecture changes, fixture checksum updates, file/data deletions, pushing branches, opening/merging PRs, or closing issues.
+5. **Approval gates (always ask first):** New dependencies, breaking public API/schema/architecture changes, fixture checksum updates, file/data deletions, force-pushes, `git reset --hard`, and (unless session autonomous mode is explicitly granted) pushing branches, opening/merging PRs, or closing issues.
 
 ## Workflow
 
 - **One issue per branch:** Scope every change to a single GitHub Issue on `issue-<N>-<slug>`. Log out-of-scope bugs or refactors as follow-up issues.
-- **Plan + Pre-mortem first:** Before editing code on non-trivial tasks, present a concise plan (target files, TDD test cases, and a *"Where could this go wrong?"* pre-mortem) and wait for confirmation.
+- **Plan + Pre-mortem first:** Before editing code on non-trivial tasks, present a concise plan (target files, TDD test cases, and a *"Where could this go wrong?"* pre-mortem) and wait for confirmation (skipped only when the user has explicitly granted **session autonomous mode** for the current conversation, in which case still run the pre-mortem internally and record it in the PR body).
 - **TDD (Red → Green → Refactor):** Write failing `pytest` test(s) first, implement the minimal change to pass, then refactor while staying green. *(Mark TDD N/A for docs-, config-, or CI-only tasks.)*
-- **Local commits:** Commit verified changes locally on the issue branch using Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `refactor:`) with `Closes #<N>` in the body. Stop before pushing or opening a PR until approved.
+- **Local commits & session autonomous mode:** Commit verified changes locally on the issue branch using Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `refactor:`) with `Closes #<N>` in the body. Stop before pushing or opening a PR until approved — unless the user explicitly enabled **session autonomous mode** for the current session (reverts to normal gates on every new session; still stops for new dependencies, breaking API/schema changes, fixture edits, deletions, force-pushes, `git reset --hard`, or CI failures).
 
 ## Project Rules, Skills & Hooks
 
