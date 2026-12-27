@@ -560,3 +560,51 @@ def test_from_workbook_cancels_query_handle_on_mid_pagination_error(
         "https://maestro.example.com/integration/V1/data/worksheet/q_DataModel_Tables"
     ]
     assert any("helper_worksheet_cancel_failed" in r.getMessage() for r in caplog.records)
+
+
+def test_datamodel_discovery_helpers_namespaces_find_tables_and_references_to(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Issue #43: namespaces, find_tables(), and references_to() discovery helpers."""
+    _write_synthetic_tsv(tmp_path)
+    dm = DataModel.from_directory(tmp_path, excluded_namespaces=())
+
+    assert dm.namespaces == ("Mfg", "System")
+    assert [t.name for t in dm.find_tables()] == [
+        "Mfg::Part",
+        "Mfg::PartCustomer",
+        "Mfg::Site",
+        "System::AuditLog",
+    ]
+    assert [t.name for t in dm.find_tables(namespace="Mfg")] == [
+        "Mfg::Part",
+        "Mfg::PartCustomer",
+        "Mfg::Site",
+    ]
+    assert [t.name for t in dm.find_tables(namespace="Mfg", search="part")] == [
+        "Mfg::Part",
+        "Mfg::PartCustomer",
+    ]
+    assert dm.find_tables(namespace="DoesNotExist") == ()
+
+    refs_to_site = dm.references_to("Mfg::Site")
+    assert [(t.name, col.name) for t, col in refs_to_site] == [
+        ("Mfg::Part", "Site"),
+    ]
+    refs_to_part = dm.references_to("Mfg::Part")
+    assert [(t.name, col.name) for t, col in refs_to_part] == [
+        ("Mfg::PartCustomer", "Part"),
+    ]
+    with pytest.raises(MaestroModelError):
+        dm.references_to("Mfg::DoesNotExist")
+
+
+def test_from_package_caches_by_default_and_supports_cache_false() -> None:
+    """Issue #43: DataModel.from_package() caches default loads unless cache=False."""
+    first = DataModel.from_package()
+    second = DataModel.from_package()
+    assert first is second
+
+    uncached = DataModel.from_package(cache=False)
+    assert uncached is not first
+    assert len(uncached) == len(first)

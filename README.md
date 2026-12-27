@@ -169,15 +169,18 @@ with MaestroClient(MaestroConfig.from_env()) as client:
 
 ## CLI (`maestro-py`)
 
-`maestro-py` provides offline DataModel inspection commands backed by the packaged metadata snapshot (or a custom `--data-dir` exported via `DataModel.to_directory()`):
+`maestro-py` provides environment diagnostics (`doctor`), offline DataModel inspection (`model tables` / `model describe`), and live metadata cache synchronization (`model sync`):
 
 ```bash
 maestro-py --version
+maestro-py doctor
+maestro-py doctor --live --json
 maestro-py model tables --namespace Mfg --search Part
 maestro-py model tables --namespace Mfg --json
 maestro-py model describe Mfg::Part
 maestro-py model describe Mfg::Part --json
 maestro-py model describe Mfg::Part --data-dir ./maestro_model_cache
+maestro-py model sync --out ./maestro_model_cache
 ```
 
 ## Error Handling

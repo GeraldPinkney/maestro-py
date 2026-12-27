@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import csv
+import functools
 import importlib.resources
 import logging
 import pathlib
@@ -212,6 +213,39 @@ class DataModel:
         """Return all loaded table schemas."""
         return tuple(self._tables.values())
 
+    @property
+    def namespaces(self) -> tuple[str, ...]:
+        """Return all unique table namespaces in sorted order."""
+        return tuple(sorted({schema.ref.namespace for schema in self._tables.values()}))
+
+    def find_tables(
+        self,
+        *,
+        namespace: str | None = None,
+        search: str | None = None,
+    ) -> tuple[TableSchema, ...]:
+        """Return tables sorted by qualified name, optionally filtered by namespace and search."""
+        matched = sorted(self._tables.values(), key=lambda t: t.name)
+        if namespace is not None:
+            matched = [t for t in matched if t.ref.namespace == namespace]
+        if search is not None:
+            needle = search.lower()
+            matched = [t for t in matched if needle in t.name.lower()]
+        return tuple(matched)
+
+    def references_to(self, table: TableRef | str) -> tuple[tuple[TableSchema, ColumnSchema], ...]:
+        """Return sorted ``(source_table, column)`` pairs referencing ``table``."""
+        target_ref = self.get_table(table).ref
+        hits: list[tuple[TableSchema, ColumnSchema]] = []
+        for source_table in sorted(self._tables.values(), key=lambda t: t.name):
+            for col in source_table.fields:
+                if not col.is_reference or not col.referenced_table:
+                    continue
+                target_ns = col.referenced_namespace or source_table.ref.namespace
+                if target_ns == target_ref.namespace and col.referenced_table == target_ref.name:
+                    hits.append((source_table, col))
+        return tuple(hits)
+
     def get_table(self, table: TableRef | str) -> TableSchema:
         """Return the :class:`TableSchema` for ``table``, or raise :class:`MaestroModelError`."""
         ref = _coerce_table_ref(table)
@@ -369,8 +403,20 @@ class DataModel:
         cls,
         *,
         excluded_namespaces: Iterable[str] = ("System",),
+        cache: bool = True,
     ) -> DataModel:
-        """Load the default Maestro DataModel snapshot packaged with ``maestro-py``."""
+        """Load the default Maestro DataModel snapshot packaged with ``maestro-py``.
+
+        Results are cached per ``excluded_namespaces`` set by default since
+        :class:`DataModel` is immutable. Pass ``cache=False`` to force a fresh parse.
+        """
+        excluded_key = tuple(sorted(set(excluded_namespaces)))
+        if cache and cls is DataModel:
+            return _load_packaged_model_cached(excluded_key)
+        return cls._load_packaged_model_uncached(excluded_key)
+
+    @classmethod
+    def _load_packaged_model_uncached(cls, excluded_namespaces: tuple[str, ...]) -> DataModel:
         data_pkg = importlib.resources.files("maestro") / "data"
         tables_res = data_pkg / "Tables.tab"
         fields_res = data_pkg / "Fields.tab"
@@ -816,3 +862,8 @@ def _fetch_helper_worksheet_rows(
         raise
 
     return tuple(column_ids), all_rows
+
+
+@functools.lru_cache(maxsize=8)
+def _load_packaged_model_cached(excluded_namespaces: tuple[str, ...]) -> DataModel:
+    return DataModel._load_packaged_model_uncached(excluded_namespaces)

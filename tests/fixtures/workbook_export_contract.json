@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "workbook": "Orders by Customer",
+  "worksheet": "Order Lines",
+  "init_response": {
+    "Worksheets": [
+      {
+        "Name": "Order Lines",
+        "QueryHandle": {
+          "QueryID": "#q_contract_001"
+        },
+        "TotalRowCount": 2,
+        "Columns": [
+          {
+            "Id": "Part",
+            "Name": "Part",
+            "DataType": "String"
+          },
+          {
+            "Id": "Qty",
+            "Name": "Quantity",
+            "DataType": "Number"
+          }
+        ]
+      }
+    ]
+  },
+  "page_response": {
+    "Rows": [
+      {
+        "Values": ["PART-100", "42"]
+      },
+      {
+        "Values": ["PART-200", "7"]
+      }
+    ]
+  },
+  "expected_records": [
+    {
+      "Part": "PART-100",
+      "Qty": "42"
+    },
+    {
+      "Part": "PART-200",
+      "Qty": "7"
+    }
+  ]
+}
