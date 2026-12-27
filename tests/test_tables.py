@@ -759,3 +759,143 @@ def test_datatable_bulk_write_cancels_handle_on_mid_staging_error(
             dt.upload(rows, batch_size=2)
 
     assert deleted_urls == []
+
+
+def test_datatable_currency_and_unit_of_measure_payloads(tmp_path: pathlib.Path) -> None:
+    """Issue #44: Currency and UnitOfMeasure serialize only when set and support overrides."""
+    dm = _make_data_model(tmp_path)
+    payloads: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            payloads.append(json.loads(request.read().decode("utf-8")))
+            return httpx.Response(200, json={"ExportId": "#e_curr", "TotalRows": 0})
+        raise AssertionError("Should not GET when TotalRows == 0")
+
+    with _make_client(handler) as client:
+        dt = DataTable(
+            client,
+            dm,
+            "Mfg::Part",
+            columns=["Name", "Site.Value"],
+            currency="USD",
+            unit_of_measure="LB",
+        )
+        assert dt.currency == "USD"
+        assert dt.unit_of_measure == "LB"
+        dt.refresh()
+        dt.refresh(currency="EUR", unit_of_measure="KG")
+        dt.currency = None
+        dt.unit_of_measure = None
+        dt.refresh()
+
+    assert payloads[0]["Currency"] == "USD"
+    assert payloads[0]["UnitOfMeasure"] == "LB"
+    assert payloads[1]["Currency"] == "EUR"
+    assert payloads[1]["UnitOfMeasure"] == "KG"
+    assert "Currency" not in payloads[2]
+    assert "UnitOfMeasure" not in payloads[2]
+
+
+def test_datatable_iter_pages_and_iter_rows_stream_and_cancel_on_early_exit(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Issue #44: iter_pages()/iter_rows() stream lazily and cancel server handle on early exit."""
+    dm = _make_data_model(tmp_path)
+    gets: list[tuple[str, str]] = []
+    deletes: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, json={"ExportId": "#e_stream", "TotalRows": 5})
+        if request.method == "DELETE":
+            deletes.append(str(request.url))
+            return httpx.Response(204)
+        start = request.url.params["startRow"]
+        finish = request.url.params["finishExport"]
+        gets.append((start, finish))
+        start_i = int(start)
+        count = min(2, 5 - start_i)
+        rows = [f"P{start_i + i}\tS1" for i in range(count)]
+        return httpx.Response(200, json={"Rows": rows})
+
+    with _make_client(handler) as client:
+        dt = DataTable(client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+
+        # Full consumption finishes cleanly with finishExport=true on last page, zero DELETEs
+        pages = list(dt.iter_pages(page_size=2))
+        assert [[r["Name"] for r in p] for p in pages] == [["P0", "P1"], ["P2", "P3"], ["P4"]]
+        assert gets == [("0", "false"), ("2", "false"), ("4", "true")]
+        assert deletes == []
+
+        # Early exit mid-stream cancels export handle immediately via DELETE
+        gets.clear()
+        deletes.clear()
+        gen = dt.iter_rows(page_size=2)
+        first = next(gen)
+        assert first["Name"] == "P0"
+        gen.close()
+        assert gets == [("0", "false")]
+        assert deletes == [
+            "https://maestro.example.com/rapidresponse/integration/V1/bulk/export/e_stream"
+        ]
+
+        # Zero-row export yields nothing and makes zero GET/DELETE calls
+        gets.clear()
+        deletes.clear()
+
+    def empty_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, json={"ExportId": "#e_empty", "TotalRows": 0})
+        raise AssertionError(f"Unexpected {request.method}")
+
+    with _make_client(empty_handler) as empty_client:
+        dt_empty = DataTable(empty_client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+        assert list(dt_empty.iter_rows(page_size=2)) == []
+
+
+def test_datatable_export_page_single_call_inline_export(tmp_path: pathlib.Path) -> None:
+    """Issue #44: export_page() fetches small slices in one POST with FinishExport=true."""
+    dm = _make_data_model(tmp_path)
+    requests_seen: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        body = json.loads(request.read().decode("utf-8"))
+        requests_seen.append((str(request.url), body))
+        return httpx.Response(
+            200,
+            json={
+                "ExportId": "#e_inline",
+                "TotalRows": 2,
+                "Rows": ["P1\tS1", "P2\tS2"],
+            },
+        )
+
+    with _make_client(handler) as client:
+        dt = DataTable(
+            client,
+            dm,
+            "Mfg::Part",
+            columns=["Name", "Site.Value"],
+            currency="USD",
+        )
+        rows = dt.export_page(page_size=10, start_row=0)
+        assert [r.to_dict() for r in rows] == [
+            {"Name": "P1", "Site.Value": "S1"},
+            {"Name": "P2", "Site.Value": "S2"},
+        ]
+        assert len(requests_seen) == 1
+        sent = requests_seen[0][1]
+        assert sent["PageSize"] == 10
+        assert sent["StartRow"] == 0
+        assert sent["Delimiter"] == "\t"
+        assert sent["FinishExport"] is True
+        assert sent["Currency"] == "USD"
+
+        with pytest.raises(MaestroDataError, match="page_size"):
+            dt.export_page(page_size=0)
+        with pytest.raises(MaestroDataError, match="page_size"):
+            dt.export_page(page_size=500_001)
+        with pytest.raises(MaestroDataError, match="start_row"):
+            dt.export_page(page_size=10, start_row=-1)
