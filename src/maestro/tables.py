@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import logging
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from typing import Any, overload
 
 from maestro.client import MaestroClient
@@ -58,6 +58,13 @@ def calc_optimal_page_size(
 
 def _stringify_value(value: Any) -> str:
     return "" if value is None else str(value)
+
+
+def _normalize_optional_code(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
 
 
 def _split_escaped_delimited_row(raw_line: str, delimiter: str = "\t") -> list[str]:
@@ -216,6 +223,8 @@ class DataTable:
         columns: Sequence[str] | None = None,
         table_filter: str = "",
         scenario: ScenarioRef | None = None,
+        currency: str | None = None,
+        unit_of_measure: str | None = None,
         refresh: bool = False,
     ) -> None:
         self._client = client
@@ -223,6 +232,8 @@ class DataTable:
         self._schema: TableSchema = data_model.get_table(table)
         self._scenario: ScenarioRef = scenario or client.default_scenario
         self._filter = str(table_filter)
+        self._currency = _normalize_optional_code(currency)
+        self._unit_of_measure = _normalize_optional_code(unit_of_measure)
         self._columns = self._resolve_columns(columns)
 
         self._rows: list[DataRow] = []
@@ -304,6 +315,22 @@ class DataTable:
         self._filter = str(new_filter)
 
     @property
+    def currency(self) -> str | None:
+        return self._currency
+
+    @currency.setter
+    def currency(self, value: str | None) -> None:
+        self._currency = _normalize_optional_code(value)
+
+    @property
+    def unit_of_measure(self) -> str | None:
+        return self._unit_of_measure
+
+    @unit_of_measure.setter
+    def unit_of_measure(self, value: str | None) -> None:
+        self._unit_of_measure = _normalize_optional_code(value)
+
+    @property
     def rows(self) -> tuple[DataRow, ...]:
         return tuple(self._rows)
 
@@ -383,17 +410,182 @@ class DataTable:
 
     # --- Bulk Export --------------------------------------------------------------
 
-    def refresh(self, *, page_size: int | None = None) -> list[DataRow]:
-        """Fetch all matching rows via ``POST/GET /integration/V1/bulk/export``."""
-        if page_size is not None and page_size < 1:
-            raise MaestroDataError(f"page_size must be >= 1, got {page_size}")
-
-        init_payload: dict[str, Any] = {
+    def _build_export_payload(
+        self,
+        *,
+        currency: str | None = None,
+        unit_of_measure: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "Scenario": self._scenario.to_api_dict(),
             "Table": self._schema.ref.to_api_dict(),
             "Fields": self._qualified_fields(),
             "Filter": self._filter,
         }
+        effective_currency = (
+            _normalize_optional_code(currency) if currency is not None else self._currency
+        )
+        effective_uom = (
+            _normalize_optional_code(unit_of_measure)
+            if unit_of_measure is not None
+            else self._unit_of_measure
+        )
+        if effective_currency is not None:
+            payload["Currency"] = effective_currency
+        if effective_uom is not None:
+            payload["UnitOfMeasure"] = effective_uom
+        return payload
+
+    def _parse_export_rows(self, raw_rows: Any, *, context: str) -> list[DataRow]:
+        if not isinstance(raw_rows, list):
+            raise MaestroDataError(f"Bulk export response missing 'Rows' list ({context})")
+        parsed: list[DataRow] = []
+        for raw_line in raw_rows:
+            if not isinstance(raw_line, str):
+                raise MaestroDataError(
+                    f"Expected tab-delimited string row, got {type(raw_line).__name__}"
+                )
+            values = _split_escaped_delimited_row(raw_line, "\t")
+            parsed.append(DataRow(values, self._columns))
+        return parsed
+
+    def _fetch_export_page(
+        self,
+        export_id: str,
+        *,
+        start_row: int,
+        page_size: int,
+        finish_export: bool,
+    ) -> list[DataRow]:
+        page_resp = self._client.get_json(
+            f"{self._client.bulk_export_url}/{export_id}",
+            params={
+                "startRow": start_row,
+                "pageSize": page_size,
+                "delimiter": "\t",
+                "finishExport": "true" if finish_export else "false",
+            },
+        )
+        return self._parse_export_rows(page_resp.get("Rows"), context=f"startRow={start_row}")
+
+    def export_page(
+        self,
+        *,
+        page_size: int,
+        start_row: int = 0,
+        currency: str | None = None,
+        unit_of_measure: str | None = None,
+    ) -> list[DataRow]:
+        """Fetch a single small slice in one ``POST /integration/V1/bulk/export`` call.
+
+        Sets ``FinishExport: true`` so Maestro closes the export handle immediately
+        without requiring follow-up ``GET`` or ``DELETE`` requests.
+        """
+        if page_size < 1 or page_size > 500_000:
+            raise MaestroDataError(f"page_size must be between 1 and 500000, got {page_size}")
+        if start_row < 0:
+            raise MaestroDataError(f"start_row must be >= 0, got {start_row}")
+
+        payload = self._build_export_payload(currency=currency, unit_of_measure=unit_of_measure)
+        payload["PageSize"] = page_size
+        payload["StartRow"] = start_row
+        payload["Delimiter"] = "\t"
+        payload["FinishExport"] = True
+
+        resp = self._client.post_json(self._client.bulk_export_url, json_body=payload)
+        raw_total = resp.get("TotalRows")
+        if raw_total == 0 and resp.get("Rows") is None:
+            return []
+        return self._parse_export_rows(resp.get("Rows"), context=f"inline startRow={start_row}")
+
+    def iter_pages(
+        self,
+        *,
+        page_size: int | None = None,
+        currency: str | None = None,
+        unit_of_measure: str | None = None,
+    ) -> Generator[list[DataRow], None, None]:
+        """Stream matching rows page by page without materializing the full table in memory.
+
+        Sends ``finishExport=true`` on the final page and cancels the server export handle
+        via ``DELETE`` if iteration exits early (e.g. ``break`` / ``close()``) or fails.
+        """
+        if page_size is not None and page_size < 1:
+            raise MaestroDataError(f"page_size must be >= 1, got {page_size}")
+
+        init_payload = self._build_export_payload(
+            currency=currency,
+            unit_of_measure=unit_of_measure,
+        )
+        init_resp = self._client.post_json(self._client.bulk_export_url, json_body=init_payload)
+
+        raw_total = init_resp.get("TotalRows")
+        if isinstance(raw_total, bool) or not isinstance(raw_total, int) or raw_total < 0:
+            raise MaestroDataError(f"Bulk export returned invalid TotalRows: {raw_total!r}")
+
+        if raw_total == 0:
+            return
+
+        raw_export_id = init_resp.get("ExportId")
+        if not isinstance(raw_export_id, str):
+            raise MaestroDataError("Bulk export response missing string 'ExportId'")
+        export_id = normalize_handle_id(raw_export_id)
+
+        effective_page_size = (
+            page_size if page_size is not None else calc_optimal_page_size(self._columns)
+        )
+        offsets = list(range(0, raw_total, effective_page_size))
+        finished = False
+        try:
+            for idx, start_row in enumerate(offsets):
+                is_last = idx == len(offsets) - 1
+                page_rows = self._fetch_export_page(
+                    export_id,
+                    start_row=start_row,
+                    page_size=effective_page_size,
+                    finish_export=is_last,
+                )
+                if is_last:
+                    finished = True
+                yield page_rows
+        finally:
+            if not finished:
+                self._try_cancel_export(export_id)
+
+    def iter_rows(
+        self,
+        *,
+        page_size: int | None = None,
+        currency: str | None = None,
+        unit_of_measure: str | None = None,
+    ) -> Generator[DataRow, None, None]:
+        """Stream matching :class:`DataRow` instances lazily with guaranteed handle cleanup."""
+        pages = self.iter_pages(
+            page_size=page_size,
+            currency=currency,
+            unit_of_measure=unit_of_measure,
+        )
+        try:
+            for page in pages:
+                yield from page
+        finally:
+            pages.close()
+
+    def refresh(
+        self,
+        *,
+        page_size: int | None = None,
+        currency: str | None = None,
+        unit_of_measure: str | None = None,
+    ) -> list[DataRow]:
+        """Fetch all matching rows via ``POST/GET /integration/V1/bulk/export``."""
+        if page_size is not None and page_size < 1:
+            raise MaestroDataError(f"page_size must be >= 1, got {page_size}")
+
+        init_payload = self._build_export_payload(
+            currency=currency,
+            unit_of_measure=unit_of_measure,
+        )
         init_resp = self._client.post_json(self._client.bulk_export_url, json_body=init_payload)
 
         raw_total = init_resp.get("TotalRows")
@@ -418,35 +610,17 @@ class DataTable:
         )
         offsets = list(range(0, raw_total, effective_page_size))
 
-        def _fetch_page(start_row: int, *, finish_export: bool) -> list[DataRow]:
-            page_resp = self._client.get_json(
-                f"{self._client.bulk_export_url}/{export_id}",
-                params={
-                    "startRow": start_row,
-                    "pageSize": effective_page_size,
-                    "delimiter": "\t",
-                    "finishExport": "true" if finish_export else "false",
-                },
-            )
-            raw_rows = page_resp.get("Rows")
-            if not isinstance(raw_rows, list):
-                raise MaestroDataError(
-                    f"Bulk export page missing 'Rows' list at startRow={start_row}"
-                )
-            parsed: list[DataRow] = []
-            for raw_line in raw_rows:
-                if not isinstance(raw_line, str):
-                    raise MaestroDataError(
-                        f"Expected tab-delimited string row, got {type(raw_line).__name__}"
-                    )
-                values = _split_escaped_delimited_row(raw_line, "\t")
-                parsed.append(DataRow(values, self._columns))
-            return parsed
-
         fetched: list[DataRow] = []
         try:
             if len(offsets) == 1:
-                fetched.extend(_fetch_page(offsets[0], finish_export=True))
+                fetched.extend(
+                    self._fetch_export_page(
+                        export_id,
+                        start_row=offsets[0],
+                        page_size=effective_page_size,
+                        finish_export=True,
+                    )
+                )
             else:
                 # Fetch non-final pages concurrently with finishExport=false, then
                 # fetch the final page strictly last with finishExport=true so the
@@ -455,16 +629,35 @@ class DataTable:
                 final_offset = offsets[-1]
                 if len(leading) == 1 or self._client.max_connections == 1:
                     for start in leading:
-                        fetched.extend(_fetch_page(start, finish_export=False))
+                        fetched.extend(
+                            self._fetch_export_page(
+                                export_id,
+                                start_row=start,
+                                page_size=effective_page_size,
+                                finish_export=False,
+                            )
+                        )
                 else:
                     workers = max(1, min(self._client.max_connections, len(leading)))
                     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
                         for page_rows in pool.map(
-                            lambda s: _fetch_page(s, finish_export=False),
+                            lambda s: self._fetch_export_page(
+                                export_id,
+                                start_row=s,
+                                page_size=effective_page_size,
+                                finish_export=False,
+                            ),
                             leading,
                         ):
                             fetched.extend(page_rows)
-                fetched.extend(_fetch_page(final_offset, finish_export=True))
+                fetched.extend(
+                    self._fetch_export_page(
+                        export_id,
+                        start_row=final_offset,
+                        page_size=effective_page_size,
+                        finish_export=True,
+                    )
+                )
         except BaseException:
             self._try_cancel_export(export_id)
             raise
