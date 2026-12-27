@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from maestro.auth import AuthStrategy, BasicAuth, OAuth2ClientCredentialsAuth
+from maestro.async_client import AsyncMaestroClient
+from maestro.auth import AsyncAuthStrategy, AuthStrategy, BasicAuth, OAuth2ClientCredentialsAuth
 from maestro.client import MaestroClient, MaestroConfig
 from maestro.data_model import ColumnSchema, DataModel, TableSchema
 from maestro.exceptions import (
@@ -51,6 +52,8 @@ __all__ = [
     "ALL_PARTS_FILTER",
     "ALL_SITES",
     "ENTERPRISE_DATA_SCENARIO",
+    "AsyncAuthStrategy",
+    "AsyncMaestroClient",
     "AsyncScript",
     "AsyncScriptSubmission",
     "AuthStrategy",
