@@ -28,7 +28,13 @@ from maestro.models import (
     WorksheetImportResult,
     normalize_handle_id,
 )
-from maestro.scripts import Script, run_script
+from maestro.scripts import (
+    AsyncScript,
+    AsyncScriptSubmission,
+    Script,
+    run_script,
+    run_script_async,
+)
 from maestro.tables import DataRow, DataTable, calc_optimal_page_size
 from maestro.workbooks import Cell, Workbook, Worksheet, WorksheetColumn, WorksheetRow
 
@@ -38,6 +44,8 @@ __all__ = [
     "ALL_PARTS_FILTER",
     "ALL_SITES",
     "ENTERPRISE_DATA_SCENARIO",
+    "AsyncScript",
+    "AsyncScriptSubmission",
     "AuthStrategy",
     "BasicAuth",
     "BulkOperationResult",
@@ -73,4 +81,5 @@ __all__ = [
     "normalize_handle_id",
     "redact_url",
     "run_script",
+    "run_script_async",
 ]

@@ -208,3 +208,146 @@ def test_script_propagates_http_and_auth_errors_without_leaking_secrets() -> Non
     assert http_exc.value.status_code == 404
     assert "Script not found" in str(http_exc.value)
     assert "secret-pw" not in str(http_exc.value)
+
+
+def test_async_script_fire_and_forget_202_empty_body() -> None:
+    """Issue #45: /integration/V1/async/script handles standard 202 Accepted with empty body."""
+    from maestro import AsyncScript, AsyncScriptSubmission, run_script_async
+
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), json.loads(request.read().decode("utf-8"))))
+        return httpx.Response(202)
+
+    with _make_client(handler) as client:
+        script = Script(client, "Copy to Scenario", scope="Public")
+        sub1 = script.execute_async(parameters={"copyFromScenario": "?shared:Updates"})
+        assert isinstance(sub1, AsyncScriptSubmission)
+        assert sub1.status_code == 202
+        assert sub1.accepted is True
+        assert sub1.execution_id is None
+        assert script.status == "Accepted"
+
+        async_script = AsyncScript(client, "Nightly Job", scope="Private")
+        sub2 = async_script.submit(parameters={"dryRun": False})
+        assert sub2.accepted is True
+        assert sub2.script_scope == "Private"
+
+        sub3 = run_script_async(client, "OneShot", parameters={"x": 1})
+        assert sub3.accepted is True
+
+    assert seen[0] == (
+        "https://maestro.example.com/rapidresponse/integration/V1/async/script/Public/"
+        "Copy%20to%20Scenario",
+        {"copyFromScenario": "?shared:Updates"},
+    )
+    assert seen[1][0].endswith("/integration/V1/async/script/Private/Nightly%20Job")
+    assert seen[2][0].endswith("/integration/V1/async/script/Public/OneShot")
+
+
+def test_async_script_polling_completion_error_timeout_and_cancel() -> None:
+    """Issue #45: polling with injected clock/sleep covers completion, error, timeout, cancel."""
+    from maestro import AsyncScript
+
+    polls = 0
+    deleted_urls: list[str] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal polls
+        if request.method == "POST":
+            return httpx.Response(
+                202,
+                json={"ExecutionId": "#exec-123"},
+                headers={"Location": "https://maestro.example.com/jobs/exec-123?token=secret"},
+            )
+        if request.method == "DELETE":
+            deleted_urls.append(str(request.url))
+            return httpx.Response(204)
+        polls += 1
+        if polls < 3:
+            return httpx.Response(200, json={"Status": "In Progress"})
+        return httpx.Response(
+            200,
+            json={"Status": "Completed", "Console": "done", "Value": 42},
+        )
+
+    now = [0.0]
+    sleeps: list[float] = []
+
+    def fake_clock() -> float:
+        return now[0]
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    with _make_client(ok_handler) as client:
+        job = AsyncScript(client, "LongJob")
+        sub = job.submit()
+        assert sub.execution_id == "exec-123"
+        assert sub.location is not None
+        assert "secret" not in sub.location
+
+        result = job.wait(
+            sub.execution_id,
+            poll_interval=1.5,
+            timeout=10.0,
+            clock=fake_clock,
+            sleep=fake_sleep,
+        )
+        assert result == ScriptResult(console="done", value=42, status="Success")
+        assert sleeps == [1.5, 1.5]
+
+        job.cancel("#exec-123")
+        assert deleted_urls == [
+            "https://maestro.example.com/rapidresponse/integration/V1/async/script/exec-123"
+        ]
+
+    # ScriptError path (raising and non-raising)
+    def err_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "Status": "Failed",
+                "ScriptError": {
+                    "Code": "RuntimeError",
+                    "Message": "Bad input",
+                    "Line": 7,
+                    "Character": 2,
+                },
+            },
+        )
+
+    with _make_client(err_handler) as err_client:
+        err_job = AsyncScript(err_client, "BrokenJob")
+        with pytest.raises(MaestroScriptError, match="Bad input"):
+            err_job.wait("exec-err", clock=fake_clock, sleep=fake_sleep)
+        non_raising = err_job.wait(
+            "exec-err", raise_on_error=False, clock=fake_clock, sleep=fake_sleep
+        )
+        assert non_raising.status == "Error"
+
+    # Canceled & timeout paths
+    with (
+        _make_client(
+            lambda _req: httpx.Response(200, json={"Status": "Canceled"})
+        ) as cancel_client,
+        pytest.raises(MaestroDataError, match="canceled"),
+    ):
+        AsyncScript(cancel_client, "CanceledJob").wait("exec-c", clock=fake_clock, sleep=fake_sleep)
+
+    now[0] = 0.0
+    with (
+        _make_client(
+            lambda _req: httpx.Response(200, json={"Status": "Running"})
+        ) as timeout_client,
+        pytest.raises(MaestroDataError, match="Timed out"),
+    ):
+        AsyncScript(timeout_client, "SlowJob").wait(
+            "exec-slow",
+            poll_interval=2.0,
+            timeout=5.0,
+            clock=fake_clock,
+            sleep=fake_sleep,
+        )
