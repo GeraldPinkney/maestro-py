@@ -32,6 +32,7 @@ _BULK_PATH = "/integration/V1/bulk"
 _WORKBOOK_PATH = "/integration/V1/data/workbook"
 _WORKSHEET_PATH = "/integration/V1/data/worksheet"
 _SCRIPT_PATH = "/integration/V1/script"
+_ASYNC_SCRIPT_PATH = "/integration/V1/async/script"
 _OAUTH2_PATH = "/oauth2/token"
 
 _IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
@@ -329,6 +330,10 @@ class MaestroClient:
     @property
     def script_url(self) -> str:
         return f"{self._config.base_url}{_SCRIPT_PATH}"
+
+    @property
+    def async_script_url(self) -> str:
+        return f"{self._config.base_url}{_ASYNC_SCRIPT_PATH}"
 
     @property
     def is_closed(self) -> bool:
