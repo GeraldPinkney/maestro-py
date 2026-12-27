@@ -727,6 +727,41 @@ class DataTable:
             max_error_rows=max_error_rows,
         )
 
+    def data_update(
+        self,
+        rows: Sequence[DataRow | Sequence[Any]] | None = None,
+        *,
+        data_source: str,
+        data_file: str,
+        batch_size: int | None = None,
+        max_error_rows: int = 0,
+    ) -> list[BulkOperationResult]:
+        """Execute a full data update via ``/integration/V1/bulk/dataupdate``.
+
+        Replaces all records belonging to ``(data_source, data_file)`` in this table
+        with ``rows`` (an empty sequence deletes all matching records from that source).
+        """
+        if not isinstance(data_source, str) or not data_source.strip():
+            raise MaestroDataError("data_source must be a non-empty string")
+        if not isinstance(data_file, str) or not data_file.strip():
+            raise MaestroDataError("data_file must be a non-empty string")
+
+        target_rows = self._rows if rows is None else [self._coerce_row(r) for r in rows]
+        return self._execute_bulk_write(
+            rows=target_rows,
+            endpoint_url=self._client.bulk_dataupdate_url,
+            handle_key="DataUpdateId",
+            operation_name="data_update",
+            batch_size=batch_size,
+            max_error_rows=max_error_rows,
+            extra_create_fields={
+                "DataUpdate": {
+                    "DataSource": data_source.strip(),
+                    "DataFile": data_file.strip(),
+                }
+            },
+        )
+
     def _execute_bulk_write(
         self,
         *,
@@ -736,6 +771,7 @@ class DataTable:
         operation_name: str,
         batch_size: int | None,
         max_error_rows: int,
+        extra_create_fields: Mapping[str, Any] | None = None,
     ) -> list[BulkOperationResult]:
         if batch_size is not None and batch_size < 1:
             raise MaestroDataError(f"batch_size must be >= 1, got {batch_size}")
@@ -749,7 +785,7 @@ class DataTable:
         )
         qualified_fields = self._qualified_fields()
 
-        # Initialize a single bulk upload/removal handle with the first chunk,
+        # Initialize a single bulk upload/removal/dataupdate handle with the first chunk,
         # stage remaining chunks sequentially onto that same handle, and commit
         # atomically once via /complete (Maestro Web Services Guide Ch. 26).
         first_chunk = rows[:effective_batch]
@@ -759,6 +795,8 @@ class DataTable:
             "Fields": qualified_fields,
             "Rows": [{"Values": row.to_list()} for row in first_chunk],
         }
+        if extra_create_fields:
+            create_payload.update(extra_create_fields)
         create_resp = self._client.post_json(endpoint_url, json_body=create_payload)
         raw_handle = create_resp.get(handle_key)
         if not isinstance(raw_handle, str):
@@ -823,6 +861,25 @@ class DataTable:
                     error_type=type(exc).__name__,
                 ),
             )
+
+
+def get_bulk_table_order(client: MaestroClient) -> list[TableRef]:
+    """Fetch parent-first table update order from ``GET /integration/V1/bulk/tableorder``.
+
+    Per Chapter 26 of the Maestro Web Services Guide, the endpoint returns a JSON
+    mapping of ``"Namespace::Table": order_int`` sorted ascending by dependency order.
+    """
+    payload = client.get_json(client.bulk_tableorder_url)
+    ordered_entries: list[tuple[int, str, TableRef]] = []
+    for raw_name, raw_order in payload.items():
+        if isinstance(raw_order, bool) or not isinstance(raw_order, int):
+            raise MaestroDataError(
+                f"Invalid tableorder rank for {raw_name!r}: expected int, got {raw_order!r}"
+            )
+        ref = TableRef.parse(str(raw_name))
+        ordered_entries.append((raw_order, ref.qualified_name, ref))
+    ordered_entries.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in ordered_entries]
 
 
 def _extract_bulk_errors(complete_resp: Mapping[str, Any]) -> list[Any]:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Self, cast
 
 from maestro.exceptions import MaestroDataError
@@ -158,9 +158,23 @@ class TableRef:
         return cls(namespace=namespace, name=name)
 
 
+def _optional_count_map(data: Mapping[str, Any], field_name: str) -> dict[str, int]:
+    raw = data.get(field_name)
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise MaestroDataError(f"{field_name} must be a mapping or null, got {type(raw).__name__}")
+    parsed: dict[str, int] = {}
+    for key, val in raw.items():
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise MaestroDataError(f"{field_name}[{key!r}] must be an integer, got {val!r}")
+        parsed[str(key)] = val
+    return parsed
+
+
 @dataclass(frozen=True, slots=True)
 class BulkOperationResult:
-    """Typed result returned by bulk upload or bulk delete ``/complete`` endpoints."""
+    """Typed result returned by bulk upload, remove, or dataupdate ``/complete`` endpoints."""
 
     status: str
     inserted: int = 0
@@ -168,6 +182,8 @@ class BulkOperationResult:
     deleted: int = 0
     errors: int = 0
     unchanged: int = 0
+    auto_created: dict[str, int] = field(default_factory=dict)
+    cascade_deleted: dict[str, int] = field(default_factory=dict)
 
     @property
     def is_success(self) -> bool:
@@ -191,6 +207,8 @@ class BulkOperationResult:
             deleted=_optional_int(inner, "DeleteRowCount"),
             errors=_optional_int(inner, "ErrorRowCount"),
             unchanged=_optional_int(inner, "UnchangedRowCount"),
+            auto_created=_optional_count_map(inner, "AutoCreated"),
+            cascade_deleted=_optional_count_map(inner, "CascadeDeleted"),
         )
 
 

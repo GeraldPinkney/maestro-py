@@ -316,6 +316,14 @@ class MaestroClient:
         return f"{self._config.base_url}{_BULK_PATH}/remove"
 
     @property
+    def bulk_dataupdate_url(self) -> str:
+        return f"{self._config.base_url}{_BULK_PATH}/dataupdate"
+
+    @property
+    def bulk_tableorder_url(self) -> str:
+        return f"{self._config.base_url}{_BULK_PATH}/tableorder"
+
+    @property
     def workbook_url(self) -> str:
         return f"{self._config.base_url}{_WORKBOOK_PATH}"
 
