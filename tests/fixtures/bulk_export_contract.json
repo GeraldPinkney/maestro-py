@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "table": "Mfg::Part",
+  "columns": ["Name", "Site.Value", "Description"],
+  "init_response": {
+    "ExportId": "#e_contract_001",
+    "TotalRows": 2
+  },
+  "page_response": {
+    "Rows": [
+      "PART-100\tSITE-A\tWidget\\\tAlpha",
+      "PART-200\tSITE-B\tC:\\Data\\Beta"
+    ]
+  },
+  "expected_records": [
+    {
+      "Name": "PART-100",
+      "Site.Value": "SITE-A",
+      "Description": "Widget\tAlpha"
+    },
+    {
+      "Name": "PART-200",
+      "Site.Value": "SITE-B",
+      "Description": "C:\\Data\\Beta"
+    }
+  ]
+}

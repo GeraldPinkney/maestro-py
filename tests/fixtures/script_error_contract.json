@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "script_name": "Sample.Helper.Script",
+  "script_scope": "Public",
+  "response": {
+    "Console": "Starting helper\n",
+    "Value": null,
+    "ScriptError": {
+      "Code": "RuntimeError",
+      "Message": "Division by zero",
+      "Line": 14,
+      "Character": 9
+    }
+  },
+  "expected_code": "RuntimeError",
+  "expected_location": "line 14, character 9"
+}

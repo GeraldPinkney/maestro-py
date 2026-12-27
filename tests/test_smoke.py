@@ -26,30 +26,88 @@ def test_package_and_cli_import_cleanly_in_fresh_interpreter(repo_root: pathlib.
     assert proc.stderr == ""
 
 
-def test_cli_hello_matches_golden_fixture(
-    capsys: pytest.CaptureFixture[str], repo_root: pathlib.Path
-) -> None:
-    rc = cli.main(["hello"])
-    assert rc == 0
-    captured = capsys.readouterr()
-    expected_path = repo_root / "tests" / "fixtures" / "sample_golden.json"
-    if expected_path.is_file():
-        golden = json.loads(expected_path.read_text(encoding="utf-8"))
-        assert captured.out.strip() == golden["greeting"]
-    else:
-        assert captured.out.strip() == "Hello, world!"
-
-
-def test_cli_hello_custom_name(capsys: pytest.CaptureFixture[str]) -> None:
-    rc = cli.main(["hello", "--name", "Antigravity"])
-    assert rc == 0
-    assert capsys.readouterr().out.strip() == "Hello, Antigravity!"
-
-
 def test_cli_no_subcommand_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
     rc = cli.main([])
     assert rc == 0
-    assert "usage:" in capsys.readouterr().out.lower()
+    out = capsys.readouterr().out.lower()
+    assert "usage:" in out
+    assert "doctor" in out
+    assert "model" in out
+
+
+def test_golden_bulk_export_contract(repo_root: pathlib.Path) -> None:
+    """Verify DataTable.refresh() against the pinned bulk export golden contract."""
+    import httpx
+
+    from maestro import BasicAuth, DataModel, DataTable, MaestroClient, MaestroConfig
+
+    fixture = json.loads(
+        (repo_root / "tests" / "fixtures" / "bulk_export_contract.json").read_text(encoding="utf-8")
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, json=fixture["init_response"])
+        return httpx.Response(200, json=fixture["page_response"])
+
+    cfg = MaestroConfig(base_url="https://maestro.example.com", auth=BasicAuth("u", "p"))
+    dm = DataModel.from_package()
+    with MaestroClient(cfg, transport=httpx.MockTransport(handler)) as client:
+        table = DataTable(client, dm, fixture["table"], columns=fixture["columns"])
+        rows = table.refresh()
+    assert [row.to_dict() for row in rows] == fixture["expected_records"]
+
+
+def test_golden_workbook_export_contract(repo_root: pathlib.Path) -> None:
+    """Verify Worksheet.refresh() against the pinned workbook export golden contract."""
+    import httpx
+
+    from maestro import BasicAuth, MaestroClient, MaestroConfig, Worksheet
+
+    fixture = json.loads(
+        (repo_root / "tests" / "fixtures" / "workbook_export_contract.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, json=fixture["init_response"])
+        return httpx.Response(200, json=fixture["page_response"])
+
+    cfg = MaestroConfig(base_url="https://maestro.example.com", auth=BasicAuth("u", "p"))
+    with MaestroClient(cfg, transport=httpx.MockTransport(handler)) as client:
+        ws = Worksheet(client, workbook=fixture["workbook"], name=fixture["worksheet"])
+        rows = ws.refresh()
+    assert [row.to_dict() for row in rows] == fixture["expected_records"]
+
+
+def test_golden_script_error_contract(repo_root: pathlib.Path) -> None:
+    """Verify Script.execute() against the pinned script error golden contract."""
+    import httpx
+
+    from maestro import BasicAuth, MaestroClient, MaestroConfig, MaestroScriptError, Script
+
+    fixture = json.loads(
+        (repo_root / "tests" / "fixtures" / "script_error_contract.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    cfg = MaestroConfig(base_url="https://maestro.example.com", auth=BasicAuth("u", "p"))
+    with (
+        MaestroClient(
+            cfg,
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(200, json=fixture["response"])
+            ),
+        ) as client,
+        pytest.raises(MaestroScriptError) as exc_info,
+    ):
+        Script(client, fixture["script_name"], scope=fixture["script_scope"]).execute()
+
+    assert exc_info.value.code == fixture["expected_code"]
+    assert exc_info.value.error_location == fixture["expected_location"]
 
 
 def test_version_is_defined(repo_root: pathlib.Path) -> None:

@@ -1,4 +1,6 @@
 # Single source of truth for golden fixture SHA-256 checksums (LF bytes).
 # Verified by tests/test_fixture_integrity.py and .github/workflows/ci.yml.
 # Never update without explicit owner approval (see .agents/rules/tests-and-fixtures.md).
-6c19c8f2c714cc5b89effb886f94bef6ae80f15cb4a7ba20cee04542650bcc3a  tests/fixtures/sample_golden.json
+86882dbb310e081ef3302e0d521903f62bb78b36dc33c5c0fe9ac2c57d5eecfc  tests/fixtures/bulk_export_contract.json
+3f981a8e9edfc355a8f111d86d0b21c91708ae771703842b91fce886f062dee9  tests/fixtures/script_error_contract.json
+ab23d09e15f33e7c7aab48fd135b949eab4632c335de30db9da292376458e7fe  tests/fixtures/workbook_export_contract.json
