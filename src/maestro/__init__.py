@@ -37,6 +37,13 @@ from maestro.scripts import (
 )
 from maestro.tables import DataRow, DataTable, calc_optimal_page_size, get_bulk_table_order
 from maestro.workbooks import Cell, Workbook, Worksheet, WorksheetColumn, WorksheetRow
+from maestro.workflows import (
+    Workflow,
+    WorkflowExecution,
+    WorkflowInput,
+    WorkflowStatus,
+    run_workflow,
+)
 
 __version__ = "0.1.0"
 
@@ -72,6 +79,10 @@ __all__ = [
     "TableSchema",
     "Workbook",
     "WorkbookRef",
+    "Workflow",
+    "WorkflowExecution",
+    "WorkflowInput",
+    "WorkflowStatus",
     "Worksheet",
     "WorksheetColumn",
     "WorksheetImportResult",
@@ -83,4 +94,5 @@ __all__ = [
     "redact_url",
     "run_script",
     "run_script_async",
+    "run_workflow",
 ]

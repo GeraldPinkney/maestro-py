@@ -65,6 +65,11 @@
     "owner": "core",
     "reason": "Workbook, Worksheet, WorksheetColumn, WorksheetRow, and Cell REST client"
   },
+  "src/maestro/workflows.py": {
+    "role": "package",
+    "owner": "core",
+    "reason": "Workflow REST execution, status polling, and cancellation client"
+  },
   "tests/conftest.py": {
     "role": "test",
     "owner": "core",
@@ -159,5 +164,10 @@
     "role": "test",
     "owner": "core",
     "reason": "Unit tests for Workbook, Worksheet, WorksheetRow, and Cell via httpx.MockTransport"
+  },
+  "tests/test_workflows.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Unit tests for Maestro Workflow execution, status polling, and cancellation"
   }
 }
