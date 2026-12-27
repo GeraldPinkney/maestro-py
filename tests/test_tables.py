@@ -899,3 +899,144 @@ def test_datatable_export_page_single_call_inline_export(tmp_path: pathlib.Path)
             dt.export_page(page_size=500_001)
         with pytest.raises(MaestroDataError, match="start_row"):
             dt.export_page(page_size=10, start_row=-1)
+
+
+def test_get_bulk_table_order_parses_and_sorts_table_refs() -> None:
+    """Issue #46: GET /integration/V1/bulk/tableorder returns TableRefs ordered parent-first."""
+    from maestro import TableRef, get_bulk_table_order
+
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        seen_urls.append(str(request.url))
+        return httpx.Response(
+            200,
+            json={
+                "Mfg::ScheduledReceipt": 339,
+                "Mfg::Part": 256,
+                "Core::Site": 12,
+                "Mfg::PartCustomer": 256,
+            },
+        )
+
+    with _make_client(handler) as client:
+        order = get_bulk_table_order(client)
+
+    assert seen_urls == ["https://maestro.example.com/rapidresponse/integration/V1/bulk/tableorder"]
+    assert order == [
+        TableRef("Core", "Site"),
+        TableRef("Mfg", "Part"),
+        TableRef("Mfg", "PartCustomer"),
+        TableRef("Mfg", "ScheduledReceipt"),
+    ]
+
+    # Malformed order value fails loud
+    with (
+        _make_client(lambda _req: httpx.Response(200, json={"Mfg::Part": "bad"})) as bad_client,
+        pytest.raises(MaestroDataError, match="tableorder"),
+    ):
+        get_bulk_table_order(bad_client)
+
+
+def test_datatable_data_update_stages_batches_parses_cascade_counts_and_cancels_on_error(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Issue #46: full data update via /bulk/dataupdate stages chunks, commits, and rolls back."""
+    dm = _make_data_model(tmp_path)
+    calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.read().decode("utf-8")) if request.content else None
+        calls.append((request.method, str(request.url), body))
+        url = str(request.url)
+        if url.endswith("/integration/V1/bulk/dataupdate"):
+            return httpx.Response(200, json={"DataUpdateId": "#du_001"})
+        if url.endswith("/integration/V1/bulk/dataupdate/du_001"):
+            return httpx.Response(200, json={"DataUpdateId": "#du_001"})
+        if url.endswith("/integration/V1/bulk/dataupdate/du_001/complete"):
+            return httpx.Response(
+                200,
+                json={
+                    "DataUpdateId": "du_001",
+                    "Results": {
+                        "Status": "Success",
+                        "AutoCreated": {"Mfg::Site": 1},
+                        "CascadeDeleted": {"Mfg::ScheduledReceipt": 5},
+                        "InsertedRowCount": 2,
+                        "ModifiedRowCount": 1,
+                        "DeleteRowCount": 3,
+                        "ErrorRowCount": 0,
+                        "UnchangedRowCount": 0,
+                        "Errors": [],
+                    },
+                },
+            )
+        raise AssertionError(f"Unexpected {request.method} {url}")
+
+    with _make_client(handler) as client:
+        dt = DataTable(client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+        results = dt.data_update(
+            [["P1", "S1"], ["P2", "S1"], ["P3", "S2"]],
+            data_source="ERP",
+            data_file="Part.tab",
+            batch_size=2,
+        )
+
+    assert len(results) == 1
+    res = results[0]
+    assert res.is_success is True
+    assert res.inserted == 2
+    assert res.modified == 1
+    assert res.deleted == 3
+    assert res.auto_created == {"Mfg::Site": 1}
+    assert res.cascade_deleted == {"Mfg::ScheduledReceipt": 5}
+
+    assert [c[1] for c in calls] == [
+        "https://maestro.example.com/rapidresponse/integration/V1/bulk/dataupdate",
+        "https://maestro.example.com/rapidresponse/integration/V1/bulk/dataupdate/du_001",
+        "https://maestro.example.com/rapidresponse/integration/V1/bulk/dataupdate/du_001/complete",
+    ]
+    assert calls[0][2] is not None
+    assert calls[0][2]["DataUpdate"] == {"DataSource": "ERP", "DataFile": "Part.tab"}
+    assert len(calls[0][2]["Rows"]) == 2
+    assert calls[1][2] == {"Rows": [{"Values": ["P3", "S2"]}]}
+
+    # Empty rows full-replace clears records for the source/file (still calls POST + /complete)
+    calls.clear()
+    with _make_client(handler) as client:
+        dt = DataTable(client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+        empty_res = dt.data_update([], data_source="ERP", data_file="Part.tab")
+    assert len(empty_res) == 1
+    assert calls[0][2] is not None
+    assert calls[0][2]["Rows"] == []
+
+    # Validation and staging error cancellation
+    deleted_urls: list[str] = []
+
+    def fail_stage_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if request.method == "DELETE":
+            deleted_urls.append(url)
+            return httpx.Response(204)
+        if url.endswith("/integration/V1/bulk/dataupdate"):
+            return httpx.Response(200, json={"DataUpdateId": "#du_err"})
+        return httpx.Response(503, text="unavailable")
+
+    with _make_client(fail_stage_handler) as client:
+        dt = DataTable(client, dm, "Mfg::Part", columns=["Name", "Site.Value"])
+        with pytest.raises(MaestroDataError, match="data_source"):
+            dt.data_update([], data_source="", data_file="Part.tab")
+        with pytest.raises(MaestroDataError, match="data_file"):
+            dt.data_update([], data_source="ERP", data_file="  ")
+        with pytest.raises(MaestroHTTPError):
+            dt.data_update(
+                [["P1", "S1"], ["P2", "S1"]],
+                data_source="ERP",
+                data_file="Part.tab",
+                batch_size=1,
+            )
+
+    assert deleted_urls == [
+        "https://maestro.example.com/rapidresponse/integration/V1/bulk/dataupdate/du_err"
+    ]

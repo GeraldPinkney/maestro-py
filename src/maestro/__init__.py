@@ -35,7 +35,7 @@ from maestro.scripts import (
     run_script,
     run_script_async,
 )
-from maestro.tables import DataRow, DataTable, calc_optimal_page_size
+from maestro.tables import DataRow, DataTable, calc_optimal_page_size, get_bulk_table_order
 from maestro.workbooks import Cell, Workbook, Worksheet, WorksheetColumn, WorksheetRow
 
 __version__ = "0.1.0"
@@ -78,6 +78,7 @@ __all__ = [
     "WorksheetRow",
     "__version__",
     "calc_optimal_page_size",
+    "get_bulk_table_order",
     "normalize_handle_id",
     "redact_url",
     "run_script",
