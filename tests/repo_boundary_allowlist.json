@@ -15,6 +15,11 @@
     "owner": "core",
     "reason": "Package metadata and public exports"
   },
+  "src/maestro/async_client.py": {
+    "role": "package",
+    "owner": "core",
+    "reason": "Context-managed AsyncMaestroClient backed by httpx.AsyncClient"
+  },
   "src/maestro/auth.py": {
     "role": "package",
     "owner": "core",
@@ -79,6 +84,11 @@
     "role": "test",
     "owner": "platform",
     "reason": "Antigravity hooks.json schema and PreToolUse safety guard tests"
+  },
+  "tests/test_async_client.py": {
+    "role": "test",
+    "owner": "core",
+    "reason": "Unit tests for AsyncMaestroClient, async OAuth2 refresh locking, and async operations"
   },
   "tests/test_auth.py": {
     "role": "test",
